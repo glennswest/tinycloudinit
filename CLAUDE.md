@@ -50,11 +50,11 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
 - [x] GitHub release with binary assets
 - [x] v0.2.0: EC2 IMDS datasource (IMDSv2 + v1 fallback, built-in HTTP client, `--datasource` flag, unit waits for network-online)
 - [x] v0.3.0: parallel datasource probing in auto mode (NoCloud + EC2 race, first seed wins, loser cancelled)
-- [ ] v1.1.0, #1: StormCOS Lite (stormcos-lite#39)
-  - [ ] run with no systemd: honour `/etc/tinycloudinit.disabled`, set `PATH`, skip growpart on an overlay root
-  - [ ] users, groups and passwords without shadow-utils (`src/accounts.rs`), used when `useradd`/`chpasswd` are absent
-  - [ ] `ds=nocloud[-net];s=<url>;i=<id>;h=<name>` from `/proc/cmdline`, HTTP seed with retry
-  - [ ] static musl build with `SHA256SUMS`, QEMU boot test without systemd, shadow-utils or shell
+- [ ] v1.1.0, #1: StormCOS Lite (stormcos-lite#39). Released 2026-12-23; the last step waits for Lite to carry it
+  - [x] run with no systemd: honour `/etc/tinycloudinit.disabled`, set `PATH`, skip growpart on an overlay root
+  - [x] users, groups and passwords without shadow-utils (`src/accounts.rs`), used when `useradd`/`chpasswd` are absent
+  - [x] `ds=nocloud[-net];s=<url>;i=<id>;h=<name>` from `/proc/cmdline`, HTTP seed with retry
+  - [x] static musl build with `SHA256SUMS`, QEMU boot test without systemd, shadow-utils or shell
   - [ ] proof on Lite's live ISO on StormKernel: `cidata` CD and HTTP seed (stormcos-lite#39)
-- [ ] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
+- [x] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
 - [ ] Ideas / not planned: network-config v2 subset, package module
