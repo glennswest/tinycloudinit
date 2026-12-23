@@ -9,6 +9,7 @@
 - **feat:** growpart and resize_rootfs: native GPT and MBR partition grow, kernel notification with BLKPG, filesystem resize, `--grow` CLI.
 - **fix:** growpart says that there is nothing to grow on a root without a partition (overlay, tmpfs) instead of failing, takes the last mount at `/`, and finds the device of a btrfs root.
 - **fix:** An HTTP answer that is shorter than its Content-Length is an error, and a server that keeps the connection open no longer times out.
+- **fix:** growpart compiles, for glibc and for musl, and its sfdisk test reads padded columns (#2).
 - **build:** `deploy/check.sh` for `sc-build`: stub check, formatting, tests, clippy without warnings, static musl binaries for x86_64 and aarch64 with `SHA256SUMS`, and a QEMU boot without systemd, shadow-utils or a shell.
 
 ### 2026-08-31

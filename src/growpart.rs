@@ -298,8 +298,9 @@ fn disk_geometry(f: &File) -> Result<(u64, u64)> {
     use std::os::unix::fs::FileTypeExt;
     let md = f.metadata().map_err(|e| format!("stat: {e}"))?;
     if md.file_type().is_block_device() {
-        const BLKGETSIZE64: libc::c_ulong = 0x8008_1272;
-        const BLKSSZGET: libc::c_ulong = 0x1268;
+        // The type of a request differs between glibc and musl.
+        const BLKGETSIZE64: libc::Ioctl = 0x8008_1272_u32 as libc::Ioctl;
+        const BLKSSZGET: libc::Ioctl = 0x1268;
         let mut bytes: u64 = 0;
         let mut ssz: libc::c_int = 0;
         let fd = f.as_raw_fd();
@@ -441,7 +442,7 @@ fn resolve_target(target: &str) -> Result<Option<(String, u32, String, Option<(S
 #[cfg(target_os = "linux")]
 fn kernel_resize(disk: &str, r: &GrowReport) -> Result<()> {
     use std::os::fd::AsRawFd;
-    const BLKPG: libc::c_ulong = 0x1269;
+    const BLKPG: libc::Ioctl = 0x1269;
     const BLKPG_RESIZE_PARTITION: libc::c_int = 3;
     #[repr(C)]
     struct BlkpgPartition {
@@ -639,9 +640,11 @@ mod tests {
         );
         let dump = Command::new("sfdisk").arg("-d").arg(&img).output().unwrap();
         let dump = String::from_utf8_lossy(&dump.stdout).into_owned();
+        // sfdisk pads its columns.
+        let packed = dump.replace(' ', "");
         assert!(
-            dump.contains(&format!("size= {}", r.new_end - 2048 + 1))
-                || dump.contains(&format!("size={}", r.new_end - 2048 + 1)),
+            packed.contains(&format!(",size={},", r.new_end - 2048 + 1))
+                || packed.contains(&format!(",size={}\n", r.new_end - 2048 + 1)),
             "unexpected sfdisk dump:\n{dump}"
         );
         std::fs::remove_file(&img).ok();
