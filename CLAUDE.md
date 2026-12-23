@@ -10,25 +10,19 @@ datasource + `#cloud-config` subset. Single static musl binary.
 
 ## Build & Release
 
-All builds run on `root@dev.g8.lo` (never on the Mac):
+Builds run on a fresh build VM with `sc-build`, after `git push`. dev.g8.lo is
+retired. A plain `sc-build` runs `deploy/check.sh`:
 
-```bash
-ssh root@dev.g8.lo
-cd /root/tinycloudinit && git pull
-export CARGO_TARGET_DIR=/build/cargo/tinycloudinit
-cargo test
-cargo build --release --target x86_64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl   # if cross linker available
-```
+1. `deploy/check-stubs.sh`, `cargo fmt --check`, `cargo test`, clippy (warnings fail).
+2. `deploy/build.sh`: the static musl binaries for x86_64 and aarch64, packed
+   with a fixed order, owner and time into `tmp/out/`, with `SHA256SUMS`.
+3. `test/boot/run.sh`: boots the x86_64 binary in QEMU on a root with no
+   systemd, shadow-utils or shell (docs/no-systemd.md).
 
 Release process:
-1. Bump version in `Cargo.toml`, update `CHANGELOG.md`, commit `chore(release): vX.Y.Z`.
-2. Build release binaries on dev (musl, static).
-3. Package: `tinycloudinit-vX.Y.Z-<arch>-linux-musl.tar.gz` containing the
-   binary + `systemd/tinycloudinit.service` + `README.md`.
-4. `gh release create vX.Y.Z <tarballs> --title vX.Y.Z --notes ...` (creates the tag).
-
-Build assets are staged on dev under `/build/assets/tinycloudinit/`.
+1. Bump version in `Cargo.toml` and `Cargo.lock`, update `CHANGELOG.md`, commit `chore(release): vX.Y.Z`, push.
+2. `SC_BUILD_OUT=tmp/release.tar SC_BUILD_OUT_TO=tmp/release.tar sc-build --wait 'deploy/check.sh && tar -C tmp/out -cf tmp/release.tar .'`
+3. `gh release create vX.Y.Z <tarballs> SHA256SUMS --title vX.Y.Z --notes ...` at that commit (creates the tag).
 
 ## Architecture
 
@@ -48,5 +42,11 @@ External tools used on the target: `useradd`, `usermod`, `chpasswd` (shadow-util
 - [x] GitHub release with binary assets
 - [x] v0.2.0: EC2 IMDS datasource (IMDSv2 + v1 fallback, built-in HTTP client, `--datasource` flag, unit waits for network-online)
 - [x] v0.3.0: parallel datasource probing in auto mode (NoCloud + EC2 race, first seed wins, loser cancelled)
+- [ ] v1.1.0, #1: StormCOS Lite (stormcos-lite#39)
+  - [ ] run with no systemd: honour `/etc/tinycloudinit.disabled`, set `PATH`, skip growpart on an overlay root
+  - [ ] users, groups and passwords without shadow-utils (`src/accounts.rs`), used when `useradd`/`chpasswd` are absent
+  - [ ] `ds=nocloud[-net];s=<url>;i=<id>;h=<name>` from `/proc/cmdline`, HTTP seed with retry
+  - [ ] static musl build with `SHA256SUMS`, QEMU boot test without systemd, shadow-utils or shell
+  - [ ] proof on Lite's live ISO on StormKernel: `cidata` CD and HTTP seed (stormcos-lite#39)
 - [ ] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
 - [ ] Ideas / not planned: network-config v2 subset, package module
