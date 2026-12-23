@@ -80,6 +80,6 @@ checks the users, passwords, keys, owners and modes, the host name, `write_files
 and `runcmd`, then the second run and the disabled one. It also checks both
 versions of `network-config` on two cards (addresses, routes, names, name servers,
 how `dhcp` is called), a bond, bridges and VLANs, DHCPv6 against a small server
-with a lease that is renewed. It checks that they are applied again at the next boot, the host
-keys, `ssh_pwauth` and `disable_root`. It has no SSH daemon and no
-DHCP server for IPv4.
+with a lease that is renewed. It checks that they are applied again at the next
+boot, and the host keys, `ssh_pwauth` and `disable_root`. It has no SSH daemon and
+no DHCP server for IPv4.

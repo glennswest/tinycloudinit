@@ -3,11 +3,11 @@ mod apply;
 mod cmdline;
 mod config;
 mod datasource;
+#[cfg(target_os = "linux")]
+mod dhcpv6;
 mod ec2;
 mod growpart;
 mod http;
-#[cfg(target_os = "linux")]
-mod dhcpv6;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod links;
 #[cfg(target_os = "linux")]

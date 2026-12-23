@@ -404,7 +404,8 @@ impl Client {
                 let mut body = self.association(&held.addresses);
                 put(&mut body, SERVER_ID, &held.server);
                 let limit = Some(Duration::from_secs(5));
-                self.ask(DECLINE, &body, Patience(1, 2, limit), |_| true).ok();
+                self.ask(DECLINE, &body, Patience(1, 2, limit), |_| true)
+                    .ok();
                 return Err(Error::other(format!("{} is taken", taken.ip)));
             }
             if held.addresses.iter().all(|a| flags_of(a) & TENTATIVE == 0) {
@@ -479,7 +480,11 @@ pub fn keep(arguments: &[String]) -> ExitCode {
     let mac = fs::read_to_string(format!("/sys/class/net/{card}/address")).unwrap_or_default();
     // DUID-LL for Ethernet: the same at each boot, with nothing to keep.
     let mut id = vec![0, 3, 0, 1];
-    id.extend(mac.trim().split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()));
+    id.extend(
+        mac.trim()
+            .split(':')
+            .filter_map(|b| u8::from_str_radix(b, 16).ok()),
+    );
     // VLANs share a MAC address, so the name is what tells them apart.
     let digest = Sha256::digest(card.as_bytes());
     let client = Client {
@@ -545,7 +550,10 @@ pub fn stop_all() {
     let name = std::env::current_exe().ok();
     let name = name.as_deref().and_then(Path::file_name);
     for process in fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let pid = process.file_name().to_str().and_then(|pid| pid.parse().ok());
+        let pid = process
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse().ok());
         let Some(pid) = pid.filter(|pid| *pid > 1) else {
             continue;
         };
@@ -596,7 +604,10 @@ mod tests {
         let times = |answer: Options| lease(&answer, IAID).map(|l| (l.renew, l.rebind));
         assert_eq!(times(reply(0, 0, 100, 200)), Some((50, 80)));
         assert_eq!(times(reply(30, 20, 100, 200)), Some((50, 80)));
-        assert_eq!(times(reply(0, 0, FOREVER, FOREVER)), Some((FOREVER, FOREVER)));
+        assert_eq!(
+            times(reply(0, 0, FOREVER, FOREVER)),
+            Some((FOREVER, FOREVER))
+        );
         assert_eq!(times(reply(1, 2, 3, 0)), None);
         assert_eq!(lease(&reply(1, 2, 3, 4), [0; 4]), None);
         let mut refused = reply(1, 2, 3, 4);

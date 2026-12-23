@@ -104,27 +104,12 @@ const BOND: &[Row] = &[
     ),
     (&["resend-igmp"], 15, U32),
     (&["gratuitous-arp", "num-grat-arp"], 16, U8),
-    (
-        &[
-            "all-members-active",
-            "all-slaves-active",
-        ],
-        17,
-        Bool8,
-    ),
+    (&["all-members-active", "all-slaves-active"], 17, Bool8),
     (&["min-links"], 18, U32),
     (&["learn-packet-interval", "lp-interval"], 19, U32),
-    (
-        &["packets-per-member", "packets-per-slave"],
-        20,
-        U32,
-    ),
+    (&["packets-per-member", "packets-per-slave"], 20, U32),
     (&["lacp-rate"], 21, Name8(&["slow", "fast"])),
-    (
-        &["ad-select"],
-        22,
-        Name8(&["stable", "bandwidth", "count"]),
-    ),
+    (&["ad-select"], 22, Name8(&["stable", "bandwidth", "count"])),
 ];
 
 /// STP is first: without it the kernel takes any delay.
@@ -199,7 +184,7 @@ fn port_values(value: &Value) -> Option<Vec<(String, u32)>> {
             .collect(),
         _ => {
             let words = texts(Some(value));
-            if words.len() % 2 != 0 {
+            if !words.len().is_multiple_of(2) {
                 return None;
             }
             words.chunks(2).map(|two| pair(&two[0], &two[1])).collect()
@@ -230,7 +215,11 @@ impl Link {
             link.parent = Some(parent.ok_or_else(|| format!("{name}: it has no link"))?);
             return Ok(link);
         }
-        link.members = texts(first(&["interfaces", "bond_interfaces", "bridge_interfaces"]));
+        link.members = texts(first(&[
+            "interfaces",
+            "bond_interfaces",
+            "bridge_interfaces",
+        ]));
         let mut given: Vec<(String, &Value)> = Vec::new();
         if let Some(Value::Mapping(map)) = first(&["parameters", "params"]) {
             for (key, value) in map {
@@ -245,7 +234,10 @@ impl Link {
         let table = if kind == "bond" { BOND } else { BRIDGE };
         let mut bad = Vec::new();
         for (names, attribute, form) in table {
-            let Some(at) = given.iter().position(|(key, _)| names.contains(&key.as_str())) else {
+            let Some(at) = given
+                .iter()
+                .position(|(key, _)| names.contains(&key.as_str()))
+            else {
                 continue;
             };
             let (key, value) = given.remove(at);
@@ -324,7 +316,10 @@ mod tests {
 
     fn setting(link: &Link, name: &str) -> Vec<u8> {
         let found = link.settings.iter().find(|s| s.name == name);
-        found.unwrap_or_else(|| panic!("{name}: {link:?}")).value.clone()
+        found
+            .unwrap_or_else(|| panic!("{name}: {link:?}"))
+            .value
+            .clone()
     }
 
     #[test]

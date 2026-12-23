@@ -71,9 +71,9 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] boot test of both
   - [x] release v1.2.0
   - [ ] the proof on Lite, once it carries v1.2.0 (stormcos-lite#39)
-- [ ] #5, next minor release:
-  - [ ] bonds, bridges and VLANs (`src/links.rs`, `src/netlink.rs`)
-  - [ ] DHCPv6 client that renews (`src/dhcpv6.rs`)
-  - [ ] boot test of both, with `test/boot/dhcpv6_server.py`
+- [x] #5, for the next minor release:
+  - [x] bonds, bridges and VLANs (`src/links.rs`, `src/netlink.rs`)
+  - [x] DHCPv6 client that renews (`src/dhcpv6.rs`)
+  - [x] boot test of both, with `test/boot/dhcpv6_server.py`
 - [x] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
 - [ ] Ideas / not planned: package module

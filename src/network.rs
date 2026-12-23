@@ -373,7 +373,10 @@ fn version_2(root: &Value) -> Result<Config> {
             let link = Link::new(kind, &id, item, true, &mut config.left_out)?;
             interface.link = Some(link);
         }
-        match item.get("match").filter(|m| kind.is_none() && m.is_mapping()) {
+        match item
+            .get("match")
+            .filter(|m| kind.is_none() && m.is_mapping())
+        {
             Some(rule) => {
                 interface.name = text_of(rule.get("name"));
                 interface.mac = mac(text_of(rule.get("macaddress")));
@@ -625,7 +628,9 @@ mod linux {
     /// The kernel's type of an interface that is not a network card.
     fn kind(name: &str) -> Option<String> {
         let uevent = read(name, "uevent");
-        let kind = uevent.lines().find_map(|line| line.strip_prefix("devtype="));
+        let kind = uevent
+            .lines()
+            .find_map(|line| line.strip_prefix("devtype="));
         kind.map(str::to_string)
     }
 
@@ -729,7 +734,10 @@ mod linux {
             let (interface, link) = waiting.remove(ready);
             match make_link(interface, link, |id| resolve(id, &*cards, config)) {
                 Ok(()) => {
-                    println!("tinycloudinit: network: {} {} made", link.kind, interface.id);
+                    println!(
+                        "tinycloudinit: network: {} {} made",
+                        link.kind, interface.id
+                    );
                     cards.push((interface.id.clone(), interface));
                 }
                 Err(e) => fail(&format!("{} {}", link.kind, interface.id), e),
@@ -882,7 +890,11 @@ mod linux {
             .filter(|(_, interface)| interface.dhcp6 != Dhcp6::No)
             .collect();
         let made = asking.iter().any(|(_, interface)| interface.link.is_some());
-        let wait = if made { LINK_WAIT + DHCP6_WAIT } else { DHCP6_WAIT };
+        let wait = if made {
+            LINK_WAIT + DHCP6_WAIT
+        } else {
+            DHCP6_WAIT
+        };
         let deadline = Instant::now() + wait;
         let mut leases = String::new();
         while !asking.is_empty() {
