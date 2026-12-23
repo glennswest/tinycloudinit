@@ -84,7 +84,8 @@ pub enum ModeVal {
 #[serde(untagged)]
 pub enum ResizeVal {
     Enabled(bool),
-    Mode(String),
+    // Only its presence counts.
+    Mode(#[allow(dead_code)] String),
 }
 
 #[derive(Debug, Clone, Deserialize)]
