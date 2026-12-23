@@ -5,7 +5,7 @@ datasource + `#cloud-config` subset. Single static musl binary.
 
 ## Version
 
-- Current: **1.1.0** (stable — full semver contract applies)
+- Current: **1.2.0** (stable — full semver contract applies)
 - Version locations: `Cargo.toml` and its entry in `Cargo.lock` (binary reports it via `CARGO_PKG_VERSION`).
 
 ## Build & Release
@@ -18,6 +18,11 @@ retired. A plain `sc-build` runs `deploy/check.sh`:
    with a fixed order, owner and time into `tmp/out/`, with `SHA256SUMS`.
 3. `test/boot/run.sh`: boots the x86_64 binary in QEMU on a root with no
    systemd, shadow-utils or shell (docs/no-systemd.md).
+
+**A dependency change and its `Cargo.lock` go to main in one push** (#4): a stale
+lock blocks every locked build. The sessions' machine has no cargo, so push the
+change to a `wip/` branch, build the lock there, and carry it back:
+`SC_BUILD_OUT=Cargo.lock SC_BUILD_OUT_TO=tmp/Cargo.lock sc-build --wait 'cargo metadata --format-version 1 >/dev/null'`.
 
 Release process:
 1. Bump version in `Cargo.toml` and `Cargo.lock`, update `CHANGELOG.md`, commit `chore(release): vX.Y.Z`, push.
@@ -59,8 +64,10 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] static musl build with `SHA256SUMS`, QEMU boot test without systemd, shadow-utils or shell
   - [ ] proof on Lite's live ISO on StormKernel: `cidata` CD and HTTP seed (stormcos-lite#39)
 - [ ] v1.2.0, #1 (owner, 2026-12-23: cloud-init provides the SSH details):
-  - [ ] `network-config` v1 and v2 (`src/network.rs`, `src/netlink.rs`): static, routes, DNS, DHCP, match by MAC; kept and applied at each boot; `--network` for an init to run before its own DHCP. Not under systemd, where a network manager owns the cards
-  - [ ] `ssh_keys`, `ssh_pwauth`, `disable_root` and generated host keys (`src/sshd.rs`), in OpenSSH's places (stormshell-admin#61 reads them there)
-  - [ ] boot test of both, release, then the proof on Lite
+  - [x] `network-config` v1 and v2 (`src/network.rs`, `src/netlink.rs`): static, routes, DNS, DHCP, match by MAC; kept and applied at each boot; `--network` for an init to run before its own DHCP. Not under systemd, where a network manager owns the cards
+  - [x] `ssh_keys`, `ssh_pwauth`, `disable_root` and generated host keys (`src/sshd.rs`), in OpenSSH's places (stormshell-admin#61 reads them there)
+  - [x] #4: `Cargo.lock` with ed25519-dalek and sha2, made by the build of c7ce412
+  - [x] boot test of both
+  - [ ] release, then the proof on Lite
 - [x] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
 - [ ] Ideas / not planned: package module

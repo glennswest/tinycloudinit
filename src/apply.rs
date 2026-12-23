@@ -267,12 +267,7 @@ fn set_password(chpasswd: &Path, name: &str, hash: &str, ctx: &Ctx) -> Result<()
 // ---- ssh keys ----------------------------------------------------------
 
 /// `options` go in front of each key.
-fn install_ssh_keys(
-    user: &str,
-    keys: &[String],
-    options: Option<&str>,
-    ctx: &Ctx,
-) -> Result<()> {
+fn install_ssh_keys(user: &str, keys: &[String], options: Option<&str>, ctx: &Ctx) -> Result<()> {
     if ctx.dry_run {
         println!("DRY: would install {} ssh key(s) for '{user}'", keys.len());
         return Ok(());
@@ -314,8 +309,14 @@ fn install_ssh_keys(
         .map_err(|e| format!("chown {}: {e}", sshdir.display()))?;
     std::os::unix::fs::chown(&ak, Some(uid), Some(gid))
         .map_err(|e| format!("chown {}: {e}", ak.display()))?;
-    println!("tinycloudinit: installed {added} ssh key(s) for '{user}'{}",
-        if options.is_some() { ", which may not log in (disable_root)" } else { "" });
+    println!(
+        "tinycloudinit: installed {added} ssh key(s) for '{user}'{}",
+        if options.is_some() {
+            ", which may not log in (disable_root)"
+        } else {
+            ""
+        }
+    );
     Ok(())
 }
 

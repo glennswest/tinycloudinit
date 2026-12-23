@@ -117,14 +117,8 @@ fn request(kind: u16, flags: u16, payload: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     let mut rows = Vec::new();
     let mut buffer = vec![0u8; 64 << 10];
     loop {
-        let got = unsafe {
-            libc::recv(
-                fd.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                0,
-            )
-        };
+        let got =
+            unsafe { libc::recv(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
         if got < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -302,7 +296,9 @@ mod tests {
     #[test]
     fn the_kernel_lists_loopback() {
         let rows = request(RTM_GETADDR, NLM_F_DUMP, &[2, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-        let lo = rows.iter().any(|row| attr(&row[8..], IFA_LOCAL) == Some(&[127, 0, 0, 1]));
+        let lo = rows
+            .iter()
+            .any(|row| attr(&row[8..], IFA_LOCAL) == Some(&[127, 0, 0, 1]));
         assert!(lo, "{rows:?}");
         assert!(index("lo").is_ok());
     }

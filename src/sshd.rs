@@ -109,11 +109,9 @@ fn host_keys(cfg: &CloudConfig, directory: &Path, ctx: &Ctx) -> Result<Vec<(Stri
         return Ok(settings);
     }
     for name in cfg.ssh_keys.keys() {
-        let known = name
-            .rsplit_once('_')
-            .is_some_and(|(kind, part)| {
-                TYPES.contains(&kind) && ["private", "public", "certificate"].contains(&part)
-            });
+        let known = name.rsplit_once('_').is_some_and(|(kind, part)| {
+            TYPES.contains(&kind) && ["private", "public", "certificate"].contains(&part)
+        });
         if !known {
             eprintln!("tinycloudinit: ssh_keys: '{name}' is not a host key; ignored");
         }
@@ -433,14 +431,25 @@ mod tests {
         assert!(host_keys(&config("{}"), &d, &ctx()).unwrap().is_empty());
         let key = d.join("ssh_host_ed25519_key");
         let public = fs::read_to_string(d.join("ssh_host_ed25519_key.pub")).unwrap();
-        assert_eq!((mode(&key), mode(&d.join("ssh_host_ed25519_key.pub"))), (0o600, 0o644));
+        assert_eq!(
+            (mode(&key), mode(&d.join("ssh_host_ed25519_key.pub"))),
+            (0o600, 0o644)
+        );
         let private = fs::read_to_string(&key).unwrap();
         assert_eq!(public_of(&private, &key), Some(public.clone()));
         match Command::new("ssh-keygen").arg("-yf").arg(&key).output() {
             Ok(out) => {
-                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
                 assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), public.trim());
-                let out = Command::new("ssh-keygen").arg("-lf").arg(&key).output().unwrap();
+                let out = Command::new("ssh-keygen")
+                    .arg("-lf")
+                    .arg(&key)
+                    .output()
+                    .unwrap();
                 let shown = String::from_utf8_lossy(&out.stdout).into_owned();
                 assert!(shown.contains(&fingerprint(&public).unwrap()), "{shown}");
             }
@@ -460,9 +469,12 @@ mod tests {
         let (private, public) = new_ed25519().unwrap();
         fs::write(d.join("ssh_host_ed25519_key.pub"), "old").unwrap();
         let mut cfg = config("{}");
-        cfg.ssh_keys.insert("ed25519_private".into(), private.clone());
-        cfg.ssh_keys.insert("ed25519_certificate".into(), "cert".into());
-        cfg.ssh_keys.insert("rsa_public".into(), "ssh-rsa EXAMPLE".into());
+        cfg.ssh_keys
+            .insert("ed25519_private".into(), private.clone());
+        cfg.ssh_keys
+            .insert("ed25519_certificate".into(), "cert".into());
+        cfg.ssh_keys
+            .insert("rsa_public".into(), "ssh-rsa EXAMPLE".into());
         cfg.ssh_keys.insert("other".into(), "x".into());
         let settings = host_keys(&cfg, &d, &ctx()).unwrap();
         let read = |name: &str| fs::read_to_string(d.join(name)).unwrap();
@@ -486,7 +498,10 @@ mod tests {
             set("# PasswordAuthentication yes\nMatch User a\n  PasswordAuthentication yes\n", &no),
             "PasswordAuthentication no\n# PasswordAuthentication yes\nMatch User a\n  PasswordAuthentication yes\n"
         );
-        assert_eq!(set("Port 22\npasswordauthentication=yes\n", &no), "Port 22\nPasswordAuthentication no\n");
+        assert_eq!(
+            set("Port 22\npasswordauthentication=yes\n", &no),
+            "Port 22\nPasswordAuthentication no\n"
+        );
         let certs = [pair("HostCertificate", "/a"), pair("HostCertificate", "/b")];
         let once = set("", &certs);
         assert_eq!(once, "HostCertificate /a\nHostCertificate /b\n");
@@ -502,7 +517,11 @@ mod tests {
         assert_eq!(mode(&drop_in), 0o600);
         fs::write(d.join("sshd_config"), "Port 22\n").unwrap();
         assert_eq!(configure(&d, &no).unwrap(), d.join("sshd_config"));
-        fs::write(d.join("sshd_config"), "Include /etc/ssh/sshd_config.d/*.conf\n").unwrap();
+        fs::write(
+            d.join("sshd_config"),
+            "Include /etc/ssh/sshd_config.d/*.conf\n",
+        )
+        .unwrap();
         assert_eq!(configure(&d, &no).unwrap(), drop_in);
         fs::remove_dir_all(&d).ok();
     }
@@ -522,9 +541,10 @@ mod tests {
     fn root_keys_are_disabled_on_request() {
         assert_eq!(root_key_options(&config("{}")), None);
         assert_eq!(root_key_options(&config("disable_root: false")), None);
-        let options =
-            root_key_options(&config("disable_root: true\nusers: [default, root, {name: core}]"))
-                .unwrap();
+        let options = root_key_options(&config(
+            "disable_root: true\nusers: [default, root, {name: core}]",
+        ))
+        .unwrap();
         assert!(options.starts_with("no-port-forwarding,"), "{options}");
         assert!(
             options.contains(r#"the user \"core\" rather than the user \"root\"."#),

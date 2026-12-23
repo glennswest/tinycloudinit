@@ -824,7 +824,10 @@ config:
         assert_eq!(first.mac.as_deref(), Some("bc:24:11:00:39:01"));
         assert_eq!(first.rename.as_deref(), Some("eth0"));
         assert_eq!(first.name, None);
-        assert_eq!(first.addresses, [addr("192.168.8.50/24"), addr("fd00::5/64")]);
+        assert_eq!(
+            first.addresses,
+            [addr("192.168.8.50/24"), addr("fd00::5/64")]
+        );
         assert_eq!(
             first.routes,
             [
