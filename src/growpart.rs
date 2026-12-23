@@ -184,7 +184,7 @@ fn grow_gpt(
     seal_gpt_crc(&mut backup, hdr_size);
 
     // Backup structures first: if we die mid-write the primary is intact.
-    let werr = |what: &str| move |e: std::io::Error| format!("write {what}: {e}");
+    let werr = |what: &'static str| move |e: std::io::Error| format!("write {what}: {e}");
     f.write_all_at(&entries, backup_entries_lba * sector)
         .map_err(werr("backup GPT entries"))?;
     f.write_all_at(&backup, (total - 1) * sector)
