@@ -212,7 +212,7 @@ fn generate(kind: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     // It waits until the kernel has collected enough, unlike /dev/urandom.
     #[cfg(target_os = "linux")]

@@ -20,6 +20,11 @@ applies the `network-config` of a seed that is on this machine (a directory or a
   A seed from a server can still bring one; the step below then applies it and
   replaces the addresses that DHCP gave.
 
+For an interface with DHCPv6 it leaves the process `tinycloudinit --dhcpv6 CARD`,
+which renews the lease. It is not to be stopped, and the init gets it as a child
+when its parent ends. Bonds, bridges and VLANs need the kernel's drivers built in
+or loaded, or `/sbin/modprobe` for the kernel to load them.
+
 It is optional: without it the step below applies the configuration, and a
 machine with static addresses waits for DHCP first.
 
@@ -74,5 +79,7 @@ command line, with the network coming up 3 s after tinycloudinit started, and
 checks the users, passwords, keys, owners and modes, the host name, `write_files`
 and `runcmd`, then the second run and the disabled one. It also checks both
 versions of `network-config` on two cards (addresses, routes, names, name servers,
-how `dhcp` is called), that they are applied again at the next boot, the host
-keys, `ssh_pwauth` and `disable_root`. It has no SSH daemon and no DHCP server.
+how `dhcp` is called), a bond, bridges and VLANs, DHCPv6 against a small server
+with a lease that is renewed. It checks that they are applied again at the next boot, the host
+keys, `ssh_pwauth` and `disable_root`. It has no SSH daemon and no
+DHCP server for IPv4.

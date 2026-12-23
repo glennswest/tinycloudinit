@@ -5,6 +5,7 @@
 //! Under systemd it is left alone: NetworkManager or systemd-networkd own the
 //! interfaces there.
 
+use crate::links::Link;
 use serde_yaml::Value;
 use std::net::IpAddr;
 use std::path::Path;
@@ -37,13 +38,17 @@ pub struct Config {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct Dns {
+pub struct Dns {
     servers: Vec<IpAddr>,
     search: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
 struct Interface {
+    /// Its name in the configuration, by which bonds and others refer to it.
+    id: String,
+    /// It is made here: a bond, bridge or VLAN.
+    link: Option<Link>,
     /// Every condition given has to hold. `name` can have `*` and `?`.
     name: Option<String>,
     mac: Option<String>,
@@ -54,13 +59,25 @@ struct Interface {
     dhcp4: bool,
     /// Take the DNS servers of the DHCP answer too.
     dhcp_dns: bool,
+    dhcp6: Dhcp6,
+    dhcp6_dns: bool,
     addresses: Vec<(IpAddr, u8)>,
     routes: Vec<Route>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dhcp6 {
+    No,
+    Addresses,
+    /// The routers give the addresses, DHCPv6 the name servers.
+    Stateless,
+}
+
 impl Interface {
-    fn new() -> Interface {
+    fn new(id: String) -> Interface {
         Interface {
+            id,
+            link: None,
             name: None,
             mac: None,
             driver: None,
@@ -69,6 +86,8 @@ impl Interface {
             mtu: None,
             dhcp4: false,
             dhcp_dns: true,
+            dhcp6: Dhcp6::No,
+            dhcp6_dns: true,
             addresses: Vec::new(),
             routes: Vec::new(),
         }
@@ -102,7 +121,7 @@ pub fn parse(text: &str) -> Result<Option<Config>> {
     config.map(Some).map_err(|e| format!("network-config: {e}"))
 }
 
-fn text_of(value: Option<&Value>) -> Option<String> {
+pub fn text_of(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(s) => Some(s.trim().to_string()),
         Value::Number(n) => Some(n.to_string()),
@@ -110,7 +129,7 @@ fn text_of(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn flag(value: Option<&Value>, default: bool) -> bool {
+pub fn flag(value: Option<&Value>, default: bool) -> bool {
     match value {
         Some(Value::Bool(b)) => *b,
         Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
@@ -137,7 +156,7 @@ fn list(value: Option<&Value>) -> Vec<&Value> {
     }
 }
 
-fn texts(value: Option<&Value>) -> Vec<String> {
+pub fn texts(value: Option<&Value>) -> Vec<String> {
     list(value)
         .into_iter()
         .filter_map(|item| text_of(Some(item)))
@@ -254,8 +273,11 @@ fn version_1(root: &Value) -> Result<Config> {
     for item in list(root.get("config")) {
         let get = |key: &str| text_of(item.get(key));
         let kind = get("type").unwrap_or_default();
-        match kind.as_str() {
-            "physical" => {}
+        let kind = match kind.as_str() {
+            "physical" => None,
+            "bond" => Some("bond"),
+            "bridge" => Some("bridge"),
+            "vlan" => Some("vlan"),
             "loopback" => continue,
             "nameserver" => {
                 add_dns(&mut config.dns, item.get("address"), item.get("search"))?;
@@ -270,11 +292,18 @@ fn version_1(root: &Value) -> Result<Config> {
                 config.left_out.push(format!("{other} {name}"));
                 continue;
             }
-        }
-        let mut interface = Interface::new();
+        };
         let name = get("name");
-        interface.mac = mac(get("mac_address"));
-        if interface.mac.is_some() {
+        let address = mac(get("mac_address"));
+        let mut interface = Interface::new(name.clone().unwrap_or_default());
+        if let Some(kind) = kind {
+            let name = name.ok_or_else(|| format!("a {kind} has no name"))?;
+            let link = Link::new(kind, &name, item, false, &mut config.left_out)?;
+            interface.link = Some(link);
+            interface.name = Some(name);
+            interface.new_mac = address;
+        } else if address.is_some() {
+            interface.mac = address;
             interface.rename = name;
         } else {
             interface.name = Some(name.ok_or("a physical interface has no name")?);
@@ -284,6 +313,8 @@ fn version_1(root: &Value) -> Result<Config> {
             let get = |key: &str| text_of(subnet.get(key));
             match get("type").unwrap_or_default().as_str() {
                 "dhcp" | "dhcp4" => interface.dhcp4 = true,
+                "dhcp6" | "ipv6_dhcpv6-stateful" => interface.dhcp6 = Dhcp6::Addresses,
+                "ipv6_dhcpv6-stateless" => interface.dhcp6 = Dhcp6::Stateless,
                 "static" | "static6" => {
                     let address = get("address").ok_or("a static subnet has no address")?;
                     let mask = get("netmask").or_else(|| get("prefix"));
@@ -315,7 +346,7 @@ fn version_1(root: &Value) -> Result<Config> {
 
 fn version_2(root: &Value) -> Result<Config> {
     let mut config = Config::default();
-    for kind in ["bonds", "bridges", "vlans", "wifis", "tunnels", "vrfs"] {
+    for kind in ["wifis", "modems", "tunnels", "vrfs", "dummy-devices"] {
         if let Some(Value::Mapping(items)) = root.get(kind) {
             for name in items.keys() {
                 let name = text_of(Some(name)).unwrap_or_default();
@@ -323,14 +354,26 @@ fn version_2(root: &Value) -> Result<Config> {
             }
         }
     }
-    let Some(Value::Mapping(ethernets)) = root.get("ethernets") else {
-        return Ok(config);
-    };
-    for (id, item) in ethernets {
+    let mut items = Vec::new();
+    for (key, kind) in [
+        ("ethernets", None),
+        ("bonds", Some("bond")),
+        ("bridges", Some("bridge")),
+        ("vlans", Some("vlan")),
+    ] {
+        if let Some(Value::Mapping(each)) = root.get(key) {
+            items.extend(each.iter().map(|(id, item)| (kind, id, item)));
+        }
+    }
+    for (kind, id, item) in items {
         let id = text_of(Some(id)).unwrap_or_default();
         let get = |key: &str| text_of(item.get(key));
-        let mut interface = Interface::new();
-        match item.get("match").filter(|m| m.is_mapping()) {
+        let mut interface = Interface::new(id.clone());
+        if let Some(kind) = kind {
+            let link = Link::new(kind, &id, item, true, &mut config.left_out)?;
+            interface.link = Some(link);
+        }
+        match item.get("match").filter(|m| kind.is_none() && m.is_mapping()) {
             Some(rule) => {
                 interface.name = text_of(rule.get("name"));
                 interface.mac = mac(text_of(rule.get("macaddress")));
@@ -342,12 +385,11 @@ fn version_2(root: &Value) -> Result<Config> {
         interface.new_mac = mac(get("macaddress"));
         interface.mtu = number(item.get("mtu"))?;
         interface.dhcp4 = flag(item.get("dhcp4"), false);
-        interface.dhcp_dns = flag(
-            item.get("dhcp4-overrides").and_then(|o| o.get("use-dns")),
-            true,
-        );
+        let use_dns = |key: &str| flag(item.get(key).and_then(|o| o.get("use-dns")), true);
+        interface.dhcp_dns = use_dns("dhcp4-overrides");
+        interface.dhcp6_dns = use_dns("dhcp6-overrides");
         if flag(item.get("dhcp6"), false) {
-            config.left_out.push(format!("DHCPv6 on {id}"));
+            interface.dhcp6 = Dhcp6::Addresses;
         }
         for address in list(item.get("addresses")) {
             // netplan can give an address options: a map with the address as its key.
@@ -550,11 +592,14 @@ fn apply(_config: &Config) {
 
 #[cfg(target_os = "linux")]
 use linux::apply;
+#[cfg(target_os = "linux")]
+pub use linux::write_resolv_conf;
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{glob, resolv_conf, Config, Interface};
-    use crate::netlink;
+    use super::{glob, resolv_conf, Config, Dhcp6, Dns, Interface};
+    use crate::links::{Link, BOND_PRIMARY, VLAN_ID};
+    use crate::{dhcpv6, netlink};
     use std::fs;
     use std::path::Path;
     use std::process::Command;
@@ -564,6 +609,9 @@ mod linux {
     const RESOLV_CONF: &str = "/etc/resolv.conf";
     /// A driver can still be finding its cards.
     const CARD_WAIT: Duration = Duration::from_secs(5);
+    /// A bridge with STP listens and learns for 30 s before it forwards.
+    const LINK_WAIT: Duration = Duration::from_secs(35);
+    const DHCP6_WAIT: Duration = Duration::from_secs(15);
 
     fn fail(what: &str, error: impl std::fmt::Display) {
         eprintln!("tinycloudinit: network-config: {what}: {error}");
@@ -574,6 +622,21 @@ mod linux {
         text.trim().to_ascii_lowercase()
     }
 
+    /// The kernel's type of an interface that is not a network card.
+    fn kind(name: &str) -> Option<String> {
+        let uevent = read(name, "uevent");
+        let kind = uevent.lines().find_map(|line| line.strip_prefix("devtype="));
+        kind.map(str::to_string)
+    }
+
+    /// A card's own MAC address; in a bond it shows the bond's.
+    fn mac_of(name: &str) -> String {
+        match read(name, "bonding_slave/perm_hwaddr") {
+            own if own.is_empty() => read(name, "address"),
+            own => own,
+        }
+    }
+
     fn matching(interface: &Interface) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(NET)
             .into_iter()
@@ -581,10 +644,12 @@ mod linux {
             .flatten()
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| name != "lo")
+            // They have the MAC address of a card that they are on.
+            .filter(|name| !matches!(kind(name).as_deref(), Some("bond" | "bridge" | "vlan")))
             .filter(|name| interface.name.as_deref().is_none_or(|p| glob(p, name)))
             .filter(|name| {
                 let mac = interface.mac.as_deref();
-                mac.is_none_or(|mac| read(name, "address") == mac)
+                mac.is_none_or(|mac| mac_of(name) == mac)
             })
             .filter(|name| {
                 interface.driver.as_deref().is_none_or(|pattern| {
@@ -632,17 +697,130 @@ mod linux {
         }
     }
 
+    /// The interfaces that a name in the configuration stands for.
+    fn resolve(id: &str, cards: &[(String, &Interface)], config: &Config) -> Vec<String> {
+        if !config.interfaces.iter().any(|i| i.id == id) {
+            // One that the configuration uses without a word on it.
+            let there = !id.contains('/') && Path::new(NET).join(id).exists();
+            return there.then(|| id.to_string()).into_iter().collect();
+        }
+        let named = cards.iter().filter(|(_, interface)| interface.id == id);
+        named.map(|(name, _)| name.clone()).collect()
+    }
+
+    /// Make the bonds, bridges and VLANs, each after those that it is made of.
+    fn make_links<'a>(config: &'a Config, cards: &mut Vec<(String, &'a Interface)>) {
+        let links = config.interfaces.iter();
+        let mut waiting: Vec<(&Interface, &Link)> = links
+            .filter_map(|interface| Some((interface, interface.link.as_ref()?)))
+            .collect();
+        while !waiting.is_empty() {
+            let ready = waiting.iter().position(|(_, link)| {
+                !link
+                    .needs()
+                    .any(|need| waiting.iter().any(|(other, _)| other.id == *need))
+            });
+            let Some(ready) = ready else {
+                for (interface, _) in waiting {
+                    fail(&interface.id, "it is made of itself");
+                }
+                return;
+            };
+            let (interface, link) = waiting.remove(ready);
+            match make_link(interface, link, |id| resolve(id, &*cards, config)) {
+                Ok(()) => {
+                    println!("tinycloudinit: network: {} {} made", link.kind, interface.id);
+                    cards.push((interface.id.clone(), interface));
+                }
+                Err(e) => fail(&format!("{} {}", link.kind, interface.id), e),
+            }
+        }
+    }
+
+    fn make_link(
+        interface: &Interface,
+        link: &Link,
+        resolve: impl Fn(&str) -> Vec<String>,
+    ) -> std::io::Result<()> {
+        let name = interface.id.as_str();
+        let mac = interface.new_mac.as_deref().map(parse_mac).transpose()?;
+        let parent = match &link.parent {
+            None => None,
+            Some(id) => Some(resolve(id).into_iter().next().ok_or_else(|| {
+                std::io::Error::other(format!("the interface {id}, which it is on, is not there"))
+            })?),
+        };
+        let id = link.vlan_id.map(u16::to_ne_bytes);
+        let data: Vec<(u16, &[u8])> = id.iter().map(|id| (VLAN_ID, &id[..])).collect();
+        let create = || netlink::create_link(name, link.kind, mac, parent.as_deref(), &data);
+        match create() {
+            // From an earlier configuration, or the bond0 that the kernel's
+            // driver makes when it is loaded.
+            Err(e)
+                if e.raw_os_error() == Some(libc::EEXIST)
+                    && kind(name).as_deref() == Some(link.kind) =>
+            {
+                netlink::delete_link(name)?;
+                create()?;
+            }
+            other => other?,
+        }
+        // A lease of an interface of this name that is no more.
+        fs::remove_file(format!("/run/dhcp/{name}.lease")).ok();
+        for setting in &link.settings {
+            let set = netlink::set_link(name, link.kind, setting.attribute, &setting.value);
+            if let Err(e) = set {
+                fail(&format!("{name}: {}", setting.name), e);
+            }
+        }
+        for member in &link.members {
+            let cards = resolve(member);
+            if cards.is_empty() {
+                fail(name, format!("its interface {member} is not there"));
+            }
+            for card in cards {
+                // A bond takes an interface that is down, and brings it up.
+                let down = match link.kind {
+                    "bond" => netlink::set_up(&card, false),
+                    _ => Ok(()),
+                };
+                if let Err(e) = down.and_then(|()| netlink::set_master(&card, name)) {
+                    fail(&format!("{name}: add {card}"), e);
+                }
+                for (_, setting) in link.ports.iter().filter(|(port, _)| port == member) {
+                    let set = netlink::set_port(&card, setting.attribute, &setting.value);
+                    if let Err(e) = set {
+                        fail(&format!("{name}: {} of {card}", setting.name), e);
+                    }
+                }
+            }
+        }
+        if let Some(primary) = &link.primary {
+            let set = match resolve(primary).first() {
+                Some(card) => netlink::index(card).and_then(|index| {
+                    netlink::set_link(name, link.kind, BOND_PRIMARY, &index.to_ne_bytes())
+                }),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            };
+            if let Err(e) = set {
+                fail(&format!("{name}: primary {primary}"), e);
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(config: &Config) {
+        dhcpv6::stop_all();
+        let physical = || config.interfaces.iter().filter(|i| i.link.is_none());
         let deadline = Instant::now() + CARD_WAIT;
-        while config.interfaces.iter().any(|i| matching(i).is_empty()) && Instant::now() < deadline
-        {
+        while physical().any(|i| matching(i).is_empty()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(200));
         }
         if let Err(e) = netlink::set_up("lo", true) {
             fail("lo", e);
         }
         let mut cards: Vec<(String, &Interface)> = Vec::new();
-        for interface in &config.interfaces {
+        for interface in physical() {
             let names = matching(interface);
             if names.is_empty() {
                 fail(&interface.what(), "there is no such network card");
@@ -658,6 +836,7 @@ mod linux {
             }
         }
         rename(&mut cards);
+        make_links(config, &mut cards);
         // The answers' servers are read back below, and must be this boot's.
         let mut dhcp_dns = false;
         for (name, interface) in &cards {
@@ -668,22 +847,77 @@ mod linux {
                 fail(&format!("route to {}/{}", route.to.0, route.to.1), e);
             }
         }
-        if config.dns.servers.is_empty() && config.dns.search.is_empty() {
+        let leases = dhcp6_leases(&cards);
+        let nothing = config.dns.servers.is_empty() && config.dns.search.is_empty();
+        if nothing && !leases.contains("nameserver ") && !leases.contains("search ") {
             return;
         }
-        let previous = if dhcp_dns {
-            fs::read_to_string(RESOLV_CONF).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        match write_resolv_conf(&config.dns, Some(&leases), dhcp_dns) {
+            Ok(()) => println!("tinycloudinit: network: {RESOLV_CONF} written"),
+            Err(e) => fail(RESOLV_CONF, e),
+        }
+    }
+
+    /// Write `resolv.conf`: `dns`, then what it has if `keep`, then `more`.
+    pub fn write_resolv_conf(dns: &Dns, more: Option<&str>, keep: bool) -> std::io::Result<()> {
+        let mut previous = String::new();
+        if keep {
+            previous = fs::read_to_string(RESOLV_CONF).unwrap_or_default();
+            previous.push('\n');
+        }
+        previous.push_str(more.unwrap_or_default());
         // It can be a link into /run, which this follows.
         let target = fs::read_link(RESOLV_CONF).map(|link| Path::new("/etc").join(link));
         if let Some(directory) = target.as_deref().ok().and_then(Path::parent) {
-            fs::create_dir_all(directory).ok();
+            fs::create_dir_all(directory)?;
         }
-        match fs::write(RESOLV_CONF, resolv_conf(&config.dns, &previous)) {
-            Ok(()) => println!("tinycloudinit: network: {RESOLV_CONF} written"),
-            Err(e) => fail(RESOLV_CONF, e),
+        fs::write(RESOLV_CONF, resolv_conf(dns, &previous))
+    }
+
+    /// Wait for the first answers to the DHCPv6 clients. They go on without
+    /// this program.
+    fn dhcp6_leases(cards: &[(String, &Interface)]) -> String {
+        let mut asking: Vec<_> = cards
+            .iter()
+            .filter(|(_, interface)| interface.dhcp6 != Dhcp6::No)
+            .collect();
+        let made = asking.iter().any(|(_, interface)| interface.link.is_some());
+        let wait = if made { LINK_WAIT + DHCP6_WAIT } else { DHCP6_WAIT };
+        let deadline = Instant::now() + wait;
+        let mut leases = String::new();
+        while !asking.is_empty() {
+            // The clients take over before the last look, so that no lease
+            // comes between the two.
+            let last = Instant::now() >= deadline;
+            if last {
+                dhcpv6::on_their_own().ok();
+            }
+            asking.retain(|(name, _)| {
+                let Some(lease) = dhcpv6::lease_text(name) else {
+                    return true;
+                };
+                let what = lease.trim().replace('\n', ", ");
+                println!("tinycloudinit: network: {name}: DHCPv6: {what}");
+                leases.push_str(&lease);
+                false
+            });
+            if last {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        dhcpv6::on_their_own().ok();
+        for (name, _) in asking {
+            fail(name, "no DHCPv6 server has answered yet; asking goes on");
+        }
+        leases
+    }
+
+    /// Wait until a bond, bridge or VLAN passes packets.
+    fn wait_for_link(name: &str) {
+        let deadline = Instant::now() + LINK_WAIT;
+        while read(name, "carrier") != "1" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -708,7 +942,15 @@ mod linux {
         }
         said("up", netlink::set_up(name, true));
         let mut leased = false;
+        if interface.dhcp6 != Dhcp6::No {
+            let stateless = interface.dhcp6 == Dhcp6::Stateless;
+            let started = dhcpv6::start(name, stateless, interface.dhcp6_dns);
+            said("start the DHCPv6 client", started);
+        }
         if interface.dhcp4 {
+            if interface.link.is_some() {
+                wait_for_link(name);
+            }
             leased = dhcp(name);
         } else {
             // The init may have asked for a lease before the seed was read.
@@ -717,7 +959,7 @@ mod linux {
         }
         for address in &interface.addresses {
             let what = format!("address {}/{}", address.0, address.1);
-            match netlink::add_address(name, *address) {
+            match netlink::add_address(name, *address, None) {
                 Ok(()) => println!("tinycloudinit: network: {name}: {what}"),
                 Err(e) => fail(&format!("{name}: {what}"), e),
             }
@@ -838,7 +1080,8 @@ config:
         assert!(!first.dhcp4 && c.interfaces[1].dhcp4);
         assert_eq!(c.dns.servers, [ip("192.168.8.252").unwrap()]);
         assert_eq!(c.dns.search, ["g8.lo"]);
-        assert_eq!(c.left_out, ["subnet type dhcp6 of eth1"]);
+        assert_eq!(c.interfaces[1].dhcp6, Dhcp6::Addresses);
+        assert!(c.left_out.is_empty(), "{:?}", c.left_out);
     }
 
     #[test]
@@ -857,7 +1100,13 @@ config:
       routes:
       - {network: 10.9.8.7, netmask: 255.255.0.0, gateway: 10.0.0.9, metric: 5}
   - {type: route, destination: 172.16.0.0/12, gateway: 10.0.0.8}
-  - {type: vlan, name: ens3.5, vlan_link: ens3, vlan_id: 5}
+  - type: vlan
+    name: ens3.5
+    vlan_link: ens3
+    vlan_id: 5
+    mac_address: 52:54:00:AA:00:01
+    subnets: [{type: ipv6_dhcpv6-stateless}]
+  - {type: infiniband, name: ib0}
 ";
         let c = parse(text).unwrap().unwrap();
         let i = &c.interfaces[0];
@@ -867,7 +1116,12 @@ config:
         assert_eq!(i.routes[0].metric, Some(5));
         assert_eq!(c.routes[0].to, addr("172.16.0.0/12"));
         assert_eq!(c.dns.servers.len(), 2);
-        assert_eq!(c.left_out, ["vlan ens3.5"]);
+        let v = &c.interfaces[1];
+        assert_eq!((v.id.as_str(), v.dhcp6), ("ens3.5", Dhcp6::Stateless));
+        assert_eq!(v.new_mac.as_deref(), Some("52:54:00:aa:00:01"));
+        assert_eq!((v.mac.as_ref(), v.rename.as_ref()), (None, None));
+        assert_eq!(v.link.as_ref().unwrap().vlan_id, Some(5));
+        assert_eq!(c.left_out, ["infiniband ib0"]);
     }
 
     #[test]
@@ -889,8 +1143,11 @@ config:
       dhcp4: yes
       dhcp6: true
       dhcp4-overrides: {use-dns: false}
+      dhcp6-overrides: {use-dns: false}
   bonds:
-    bond0: {interfaces: [eth9]}
+    bond0: {interfaces: [eth9, any], addresses: [10.1.0.1/24]}
+  tunnels:
+    t0: {mode: gre}
 ";
         let c = parse(text).unwrap().unwrap();
         let i = &c.interfaces[0];
@@ -905,7 +1162,11 @@ config:
         let i = &c.interfaces[1];
         assert_eq!(i.name.as_deref(), Some("eth9"));
         assert!(i.dhcp4 && !i.dhcp_dns);
-        assert_eq!(c.left_out, ["bonds bond0", "DHCPv6 on eth9"]);
+        assert_eq!((i.dhcp6, i.dhcp6_dns), (Dhcp6::Addresses, false));
+        let bond = &c.interfaces[2];
+        assert_eq!(bond.link.as_ref().unwrap().members, ["eth9", "any"]);
+        assert_eq!(bond.addresses, [addr("10.1.0.1/24")]);
+        assert_eq!(c.left_out, ["tunnels t0"]);
     }
 
     #[test]

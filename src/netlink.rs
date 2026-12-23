@@ -5,6 +5,8 @@ use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+const RTM_NEWLINK: u16 = 16;
+const RTM_DELLINK: u16 = 17;
 const RTM_NEWADDR: u16 = 20;
 const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
@@ -14,13 +16,25 @@ const NLM_F_REQUEST: u16 = 0x1;
 const NLM_F_ACK: u16 = 0x4;
 const NLM_F_DUMP: u16 = 0x300;
 const NLM_F_REPLACE: u16 = 0x100;
+const NLM_F_EXCL: u16 = 0x200;
 const NLM_F_CREATE: u16 = 0x400;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 
+const IFLA_ADDRESS: u16 = 1;
+const IFLA_IFNAME: u16 = 3;
+const IFLA_LINK: u16 = 5;
+const IFLA_MASTER: u16 = 10;
+const IFLA_LINKINFO: u16 = 18;
+const IFLA_INFO_KIND: u16 = 1;
+const IFLA_INFO_DATA: u16 = 2;
+const IFLA_INFO_SLAVE_KIND: u16 = 4;
+const IFLA_INFO_SLAVE_DATA: u16 = 5;
+
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const IFA_BROADCAST: u16 = 4;
+const IFA_CACHEINFO: u16 = 6;
 const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
 const RTA_GATEWAY: u16 = 5;
@@ -147,14 +161,20 @@ fn request(kind: u16, flags: u16, payload: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     }
 }
 
-fn index(name: &str) -> io::Result<u32> {
+pub fn index(name: &str) -> io::Result<u32> {
     let text = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))?;
     text.trim()
         .parse()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad interface index"))
 }
 
-pub fn add_address(name: &str, (ip, prefix): (IpAddr, u8)) -> io::Result<()> {
+/// Add an address, or renew it: `lifetimes` are the seconds for which it is
+/// preferred and valid.
+pub fn add_address(
+    name: &str,
+    (ip, prefix): (IpAddr, u8),
+    lifetimes: Option<(u32, u32)>,
+) -> io::Result<()> {
     let (family, bytes) = family_and_bytes(ip);
     let mut payload = vec![family, prefix, 0, 0];
     payload.extend_from_slice(&index(name)?.to_ne_bytes());
@@ -166,8 +186,92 @@ pub fn add_address(name: &str, (ip, prefix): (IpAddr, u8)) -> io::Result<()> {
             put_attr(&mut payload, IFA_BROADCAST, &broadcast.to_be_bytes());
         }
     }
+    if let Some((preferred, valid)) = lifetimes {
+        let mut info = [0u8; 16];
+        info[..4].copy_from_slice(&preferred.to_ne_bytes());
+        info[4..8].copy_from_slice(&valid.to_ne_bytes());
+        put_attr(&mut payload, IFA_CACHEINFO, &info);
+    }
     let flags = NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE;
     request(RTM_NEWADDR, flags, &payload).map(|_| ())
+}
+
+pub fn remove_address(name: &str, (ip, prefix): (IpAddr, u8)) -> io::Result<()> {
+    let (family, bytes) = family_and_bytes(ip);
+    let mut payload = vec![family, prefix, 0, 0];
+    payload.extend_from_slice(&index(name)?.to_ne_bytes());
+    put_attr(&mut payload, IFA_LOCAL, &bytes);
+    request(RTM_DELADDR, NLM_F_ACK, &payload).map(|_| ())
+}
+
+/// struct ifinfomsg, for an interface that is there or (0) a new one.
+fn link_message(index: u32) -> Vec<u8> {
+    let mut payload = vec![0u8; 4];
+    payload.extend_from_slice(&index.to_ne_bytes());
+    payload.extend_from_slice(&[0; 8]);
+    payload
+}
+
+fn put_info(payload: &mut Vec<u8>, kind: (u16, &str), data: (u16, &[(u16, &[u8])])) {
+    let mut inner = Vec::new();
+    for (attribute, value) in data.1 {
+        put_attr(&mut inner, *attribute, value);
+    }
+    let mut info = Vec::new();
+    put_attr(&mut info, kind.0, format!("{}\0", kind.1).as_bytes());
+    if !inner.is_empty() {
+        put_attr(&mut info, data.0, &inner);
+    }
+    put_attr(payload, IFLA_LINKINFO, &info);
+}
+
+/// Make an interface of the kernel's type `kind`. The kernel loads the driver.
+pub fn create_link(
+    name: &str,
+    kind: &str,
+    mac: Option<[u8; 6]>,
+    parent: Option<&str>,
+    data: &[(u16, &[u8])],
+) -> io::Result<()> {
+    ifreq(name, &[])?;
+    let mut payload = link_message(0);
+    put_attr(&mut payload, IFLA_IFNAME, format!("{name}\0").as_bytes());
+    if let Some(mac) = mac {
+        put_attr(&mut payload, IFLA_ADDRESS, &mac);
+    }
+    if let Some(parent) = parent {
+        put_attr(&mut payload, IFLA_LINK, &index(parent)?.to_ne_bytes());
+    }
+    put_info(&mut payload, (IFLA_INFO_KIND, kind), (IFLA_INFO_DATA, data));
+    let flags = NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+    request(RTM_NEWLINK, flags, &payload).map(|_| ())
+}
+
+pub fn delete_link(name: &str) -> io::Result<()> {
+    request(RTM_DELLINK, NLM_F_ACK, &link_message(index(name)?)).map(|_| ())
+}
+
+/// Change one setting of a bond or bridge.
+pub fn set_link(name: &str, kind: &str, attribute: u16, value: &[u8]) -> io::Result<()> {
+    let mut payload = link_message(index(name)?);
+    let data = (IFLA_INFO_DATA, &[(attribute, value)][..]);
+    put_info(&mut payload, (IFLA_INFO_KIND, kind), data);
+    request(RTM_NEWLINK, NLM_F_ACK, &payload).map(|_| ())
+}
+
+/// Change one setting that a bridge has for one of its members.
+pub fn set_port(name: &str, attribute: u16, value: &[u8]) -> io::Result<()> {
+    let mut payload = link_message(index(name)?);
+    let data = (IFLA_INFO_SLAVE_DATA, &[(attribute, value)][..]);
+    put_info(&mut payload, (IFLA_INFO_SLAVE_KIND, "bridge"), data);
+    request(RTM_NEWLINK, NLM_F_ACK, &payload).map(|_| ())
+}
+
+/// Put an interface into a bond or bridge.
+pub fn set_master(name: &str, master: &str) -> io::Result<()> {
+    let mut payload = link_message(index(name)?);
+    put_attr(&mut payload, IFLA_MASTER, &index(master)?.to_ne_bytes());
+    request(RTM_NEWLINK, NLM_F_ACK, &payload).map(|_| ())
 }
 
 /// Remove the IPv4 addresses of an interface except `keep`. Their routes go
@@ -301,6 +405,18 @@ mod tests {
             .any(|row| attr(&row[8..], IFA_LOCAL) == Some(&[127, 0, 0, 1]));
         assert!(lo, "{rows:?}");
         assert!(index("lo").is_ok());
+    }
+
+    #[test]
+    fn link_information_is_nested() {
+        let mut payload = link_message(3);
+        assert_eq!((payload.len(), payload[4]), (16, 3u32.to_ne_bytes()[0]));
+        let data = (IFLA_INFO_DATA, &[(1u16, &[5u8, 0][..])][..]);
+        put_info(&mut payload, (IFLA_INFO_KIND, "vlan"), data);
+        let info = attr(&payload[16..], IFLA_LINKINFO).unwrap();
+        assert_eq!(attr(info, IFLA_INFO_KIND), Some(&b"vlan\0"[..]));
+        let data = attr(info, IFLA_INFO_DATA).unwrap();
+        assert_eq!(attr(data, 1), Some(&[5u8, 0][..]));
     }
 
     #[test]

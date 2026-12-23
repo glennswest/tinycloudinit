@@ -87,6 +87,8 @@ ethernets:
 |---|---|
 | Which card | by name (`*` and `?` in version 2), MAC address, driver; renamed with `set-name`, or with a version 1 `mac_address` |
 | Settings | IPv4 and IPv6 addresses, gateways, routes with `metric` and `on-link`, `mtu`, `macaddress`, name servers and search domains |
+| Made here | bonds, bridges and VLANs, also on each other, with netplan's `parameters` or version 1's `params`. A version 2 bridge has STP on unless `stp: false`, as with netplan |
+| DHCPv6 | an address and name servers, by a client of its own; version 1's `ipv6_dhcpv6-stateless` takes just the name servers |
 | DHCP | IPv4, by running `dhcp -t 15 CARD` (stormshell's client), unless `/run/dhcp/CARD.lease` is there |
 | Off | `config: disabled` |
 
@@ -96,8 +98,13 @@ ethernets:
   `--network` does that before there is a network; see
   [docs/no-systemd.md](docs/no-systemd.md).
 - A card with static addresses loses its other IPv4 addresses.
-- Bonds, bridges, VLANs and DHCPv6 are named in the log and left out. A setting
-  that fails is logged too, and the rest of the seed is applied.
+- DHCPv6 leaves a process, `tinycloudinit --dhcpv6 CARD`, that renews the lease
+  and logs to the kernel's log. The address goes when the lease ends. The route
+  is the router's (router advertisements), as always with DHCPv6. IPv4 leases are
+  not renewed.
+- With STP a bridge passes nothing for 30 s; DHCP on it waits for that.
+- Wi-Fi, tunnels, VRFs, dummy devices and InfiniBand are named in the log and left
+  out. A setting that fails is logged too, and the rest of the seed is applied.
 
 ## Supported user-data
 

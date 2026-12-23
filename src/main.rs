@@ -7,6 +7,10 @@ mod ec2;
 mod growpart;
 mod http;
 #[cfg(target_os = "linux")]
+mod dhcpv6;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod links;
+#[cfg(target_os = "linux")]
 mod netlink;
 mod network;
 mod sshd;
@@ -35,6 +39,11 @@ fn main() -> ExitCode {
     // and runcmd and user scripts need to find their commands.
     if std::env::var_os("PATH").is_none_or(|path| path.is_empty()) {
         std::env::set_var("PATH", DEFAULT_PATH);
+    }
+    // Started by the network step for a card with DHCPv6, and stays.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(dhcpv6::ARGUMENT) {
+        return dhcpv6::keep(&std::env::args().skip(2).collect::<Vec<_>>());
     }
     let mut seed_dir: Option<String> = None;
     let mut state_dir = STATE_DIR.to_string();

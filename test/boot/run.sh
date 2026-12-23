@@ -14,6 +14,10 @@
 # gives the two cards each other's names. `dhcp` is init.rs, which only records
 # how it was called.
 #
+# The third card is wired to dhcpv6_server.py. On it the CD's configuration puts a
+# bond, on that a bridge, and on that a VLAN with a DHCPv6 address; the server's
+# puts a bridge that takes only name servers by DHCPv6, and a VLAN on eth1.
+#
 # The kernel is that of this machine. init.rs makes the checks.
 set -euo pipefail
 binary=$(realpath "$1")
@@ -22,7 +26,8 @@ repo=$(cd ../.. && pwd)
 mkdir -p "$repo/tmp"
 work=$(mktemp -d "$repo/tmp/boot.XXXXXX")
 server=
-trap '[[ -z $server ]] || kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+wire=
+trap '[[ -z $server$wire ]] || kill $server $wire 2>/dev/null || true; rm -rf "$work"' EXIT
 
 release=$(uname -r)
 kernel=/lib/modules/$release/vmlinuz
@@ -67,7 +72,7 @@ add_module() {
     esac >"$tree/modules/$(printf %03d "$count").ko"
   done
 }
-for module in ahci sr_mod isofs e1000e; do add_module "$module"; done
+for module in ahci sr_mod isofs e1000e bonding bridge 8021q; do add_module "$module"; done
 (cd "$tree" && find . | cpio -o -H newc --quiet) | gzip -1 >"$work/initramfs"
 
 key="ssh-ed25519 EXAMPLE$RANDOM$RANDOM boot-test"
@@ -108,6 +113,21 @@ network:
       addresses: [10.0.2.20/24, "fd00:1::20/64"]
       gateway4: 10.0.2.2
       nameservers: {addresses: [10.0.2.53], search: [boot.example]}
+    third:
+      match: {macaddress: "52:54:00:00:00:03"}
+      set-name: port0
+  vlans:
+    br0.5: {id: 5, link: br0, dhcp6: true}
+  bridges:
+    br0:
+      interfaces: [bond0]
+      addresses: [10.77.0.1/24]
+      parameters: {stp: false, forward-delay: 0, path-cost: {bond0: 50}}
+  bonds:
+    # The kernel's driver makes a bond of this name when it is loaded.
+    bond0:
+      interfaces: [third]
+      parameters: {mode: active-backup, mii-monitor-interval: 100, primary: third}
 EOF
 seed "$work/web/seed" iid-server from-server
 {
@@ -135,6 +155,22 @@ config:
   mac_address: "52:54:00:00:00:02"
   subnets:
   - type: dhcp
+- type: physical
+  name: eth2
+  mac_address: "52:54:00:00:00:03"
+- type: bridge
+  name: br1
+  bridge_interfaces: [eth2]
+  params: {bridge_stp: 'off', bridge_fd: 0}
+  subnets:
+  - type: ipv6_dhcpv6-stateless
+- type: vlan
+  name: eth1.7
+  vlan_link: eth1
+  vlan_id: 7
+  mtu: 1400
+  subnets:
+  - {type: static, address: 10.7.0.1/24}
 - type: nameserver
   address: 10.0.2.53
   search: boot.example
@@ -148,6 +184,15 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 [[ -n $port ]] || { echo "boot test: no HTTP server" >&2; exit 1; }
+
+read -r wire_port qemu_port < <(python3 -c '
+import socket
+ends = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+for end in ends:
+    end.bind(("127.0.0.1", 0))
+print(*(end.getsockname()[1] for end in ends))')
+python3 dhcpv6_server.py "$wire_port" >"$work/wire.log" 2>&1 &
+wire=$!
 
 failed=0
 boot() { # case kernel-arguments qemu-arguments...
@@ -165,9 +210,16 @@ boot() { # case kernel-arguments qemu-arguments...
   fi
 }
 nic=(-netdev user,id=a -device e1000e,netdev=a,mac=52:54:00:00:00:01
-  -netdev user,id=b,restrict=on -device e1000e,netdev=b,mac=52:54:00:00:00:02)
+  -netdev user,id=b,restrict=on -device e1000e,netdev=b,mac=52:54:00:00:00:02
+  -netdev socket,id=c,udp=127.0.0.1:$wire_port,localaddr=127.0.0.1:$qemu_port
+  -device e1000e,netdev=c,mac=52:54:00:00:00:03)
 boot cd "ds=nocloud port=$port" "${nic[@]}" \
   -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw"
 # The host name that init.rs expects is only in the seed on the server.
 boot http "ds=nocloud;s=http://10.0.2.2:$port/seed;i=iid-cmdline port=$port" "${nic[@]}"
+echo "== asked of the DHCPv6 server =="
+sort "$work/wire.log" | uniq -c
+for asked in "solicit vlan=5" "request vlan=5" "renew vlan=5" "information-request vlan=0"; do
+  grep -qxF "$asked" "$work/wire.log" || { echo "boot test: no $asked" >&2; failed=1; }
+done
 exit "$failed"

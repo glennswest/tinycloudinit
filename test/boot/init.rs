@@ -128,6 +128,34 @@ fn has_route(card: &str, to: &str, gateway: &str) -> bool {
     })
 }
 
+/// The CD's bond, bridge and VLAN, with what the seed set.
+fn links_are_made() -> bool {
+    let net = |file: &str| read(&format!("/sys/class/net/{file}")).trim().to_string();
+    let found = [
+        net("bond0/bonding/mode"),
+        net("bond0/bonding/miimon"),
+        net("bond0/bonding/slaves"),
+        net("bond0/bonding/primary"),
+        net("br0/bridge/stp_state"),
+        net("br0/bridge/forward_delay"),
+        net("br0/brif/bond0/path_cost"),
+        read("/proc/net/vlan/config").lines().last().unwrap_or("").replace(' ', ""),
+    ];
+    let wanted = ["active-backup 1", "100", "port0", "port0", "0", "0", "50", "br0.5|5|br0"];
+    let made = found == wanted && has_lease() && read("/proc/net/fib_trie").contains("10.77.0.1");
+    if !made {
+        println!("{found:?}\n{}", read("/proc/net/if_inet6"));
+    }
+    made
+}
+
+/// The server's address is on the VLAN.
+fn has_lease() -> bool {
+    read("/proc/net/if_inet6")
+        .lines()
+        .any(|line| line.starts_with("fd000005000000000000000000000077") && line.ends_with(" br0.5"))
+}
+
 /// As after a reboot: nothing in /run, and the first card without addresses.
 fn forget_network(card: &str) {
     fs::remove_file("/run/tinycloudinit/network-config").unwrap();
@@ -171,8 +199,13 @@ fn check(case: &str, port: u16) -> bool {
         );
         expect(
             "resolv.conf",
-            read("/run/resolv.conf") == "search boot.example\nnameserver 10.0.2.53\n",
+            read("/run/resolv.conf")
+                == "search boot.example six.example\nnameserver 10.0.2.53\nnameserver fd00:5::53\n",
         );
+        expect("the bond, bridge and VLAN", links_are_made());
+        // The lease is valid for 20 s.
+        std::thread::sleep(Duration::from_secs(25));
+        expect("the DHCPv6 lease is renewed", has_lease());
     }
     if case == "http" {
         std::thread::spawn(|| {
@@ -244,10 +277,17 @@ fn check(case: &str, port: u16) -> bool {
         expect("another route", has_route(card, "000200C0", "0902000A"));
         expect("dhcp on the other card", read("/run/dhcp-called") == "-t 15 eth0");
         expect(
-            "resolv.conf has both sources",
+            "resolv.conf has all three sources",
             read("/etc/resolv.conf")
-                == "search boot.example\nnameserver 10.0.2.53\nnameserver 10.0.2.3\n",
+                == "search boot.example six.example\nnameserver 10.0.2.53\n\
+                    nameserver 10.0.2.3\nnameserver fd00:5::53\n",
         );
+        expect("the bridge", fs::exists("/sys/class/net/br1/brif/eth2").unwrap());
+        expect("the VLAN", {
+            read("/proc/net/vlan/config").replace(' ', "").contains("eth1.7|7|eth1")
+                && trie.contains("10.7.0.1")
+                && read("/sys/class/net/eth1.7/mtu").trim() == "1400"
+        });
         expect("the host still answers", host_answers(port));
         expect("the seed's host key", public == read("/expected-host-key"));
         expect("ssh_pwauth", sshd == "PasswordAuthentication yes\n");
@@ -260,8 +300,12 @@ fn check(case: &str, port: u16) -> bool {
     println!("-- the second boot");
     forget_network(card);
     expect("the address is gone", !read("/proc/net/fib_trie").contains(address));
-    let (status, _) = run_with(&["--network"]);
+    let (status, text) = run_with(&["--network"]);
     expect("--network has it again", status == Some(0));
+    expect("again without an error", !text.contains("network-config:"));
+    if !http {
+        expect("the bond, bridge and VLAN again", links_are_made());
+    }
     expect("the address is back", read("/proc/net/fib_trie").contains(address));
     expect("and the route", has_route(card, "00000000", "0202000A"));
     let (success, text, _) = run();
