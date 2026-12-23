@@ -114,9 +114,6 @@ boot() { # case kernel-arguments qemu-arguments...
 }
 nic=(-netdev user,id=net -device e1000e,netdev=net)
 boot cd "ds=nocloud" -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw" -nic none
+# The host name that init.rs expects is only in the seed on the server.
 boot http "ds=nocloud;s=http://10.0.2.2:$port/seed;i=iid-cmdline" "${nic[@]}"
-if ! grep -q 'GET /seed/user-data' "$work/http.log"; then
-  echo "boot test: the seed was not fetched" >&2
-  failed=1
-fi
 exit "$failed"
