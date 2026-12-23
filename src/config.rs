@@ -99,7 +99,7 @@ pub struct UserSpec {
     pub homedir: Option<String>,
     pub groups: Option<Groups>,
     pub sudo: Option<SudoVal>,
-    /// Pre-hashed password (crypt(3) format), applied with `chpasswd -e`.
+    /// Pre-hashed password (crypt(3) format), set as `chpasswd -e` does.
     pub passwd: Option<String>,
     pub lock_passwd: Option<bool>,
     pub system: Option<bool>,
@@ -114,11 +114,19 @@ pub enum Groups {
 }
 
 impl Groups {
-    pub fn joined(&self) -> String {
+    pub fn names(&self) -> Vec<String> {
         match self {
-            Groups::Str(s) => s.split([',', ' ']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(","),
-            Groups::List(v) => v.join(","),
+            Groups::Str(s) => s
+                .split([',', ' '])
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect(),
+            Groups::List(v) => v.clone(),
         }
+    }
+
+    pub fn joined(&self) -> String {
+        self.names().join(",")
     }
 }
 

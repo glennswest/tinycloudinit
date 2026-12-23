@@ -48,7 +48,7 @@ pub fn run(cfg: Option<&CloudConfig>, ctx: &Ctx) {
         println!("tinycloudinit: growpart disabled");
         return;
     }
-    let resize_fs = cfg.map_or(true, |c| c.resize_rootfs_enabled());
+    let resize_fs = cfg.is_none_or(|c| c.resize_rootfs_enabled());
     for dev in &devices {
         if let Err(e) = grow_target(dev, resize_fs, ctx) {
             eprintln!("tinycloudinit: growpart {dev}: {e}");
@@ -318,7 +318,9 @@ fn disk_geometry(f: &File) -> Result<(u64, u64)> {
 
 #[cfg(target_os = "linux")]
 fn grow_target(target: &str, resize_fs: bool, ctx: &Ctx) -> Result<()> {
-    let (disk, partnum, partdev, mount) = resolve_target(target)?;
+    let Some((disk, partnum, partdev, mount)) = resolve_target(target)? else {
+        return Ok(());
+    };
     let disk_path = Path::new(&disk);
     let report = match grow_partition(disk_path, partnum, false)? {
         Some(r) => r,
@@ -353,14 +355,17 @@ fn grow_target(target: &str, resize_fs: bool, ctx: &Ctx) -> Result<()> {
 
 /// Resolve "/" (or any mountpoint / partition device) to
 /// (disk device, partition number, partition device, Some((mountpoint, fstype))).
+/// None if it is a filesystem without a device, such as a live system's overlay.
 #[cfg(target_os = "linux")]
-fn resolve_target(target: &str) -> Result<(String, u32, String, Option<(String, String)>)> {
+#[allow(clippy::type_complexity)]
+fn resolve_target(target: &str) -> Result<Option<(String, u32, String, Option<(String, String)>)>> {
     use std::fs;
     let mountinfo =
         fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("mountinfo: {e}"))?;
     // A mountpoint target: find its majmin + fstype from mountinfo.
     let mut majmin: Option<String> = None;
     let mut mount: Option<(String, String)> = None;
+    let mut device: Option<String> = None;
     for line in mountinfo.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         let Some(sep) = fields.iter().position(|f| *f == "-") else {
@@ -370,13 +375,25 @@ fn resolve_target(target: &str) -> Result<(String, u32, String, Option<(String, 
             continue;
         }
         let (mp, fstype, source) = (fields[4], fields[sep + 1], fields[sep + 2]);
-        if mp == target || source == target {
+        // The last mount at a mountpoint is the one in use: a system that was
+        // started from an initramfs can list a rootfs at "/" first.
+        if mp == target || (source == target && mount.is_none()) {
             majmin = Some(fields[2].to_string());
             mount = Some((mp.to_string(), fstype.to_string()));
-            break;
+            device = source.strip_prefix("/dev/").map(str::to_string);
         }
     }
+    // A filesystem with major 0 has no block device number of its own. btrfs
+    // is one too, but names its device.
+    let anonymous = majmin.as_deref().is_some_and(|mm| mm.starts_with("0:"));
+    if let (true, None, Some((_, fstype))) = (anonymous, &device, &mount) {
+        println!("tinycloudinit: growpart {target}: {fstype} is on no partition; nothing to grow");
+        return Ok(None);
+    }
     let sys = match (&majmin, target.strip_prefix("/dev/")) {
+        (Some(_), _) if anonymous => {
+            format!("/sys/class/block/{}", device.unwrap_or_default())
+        }
         (Some(mm), _) => format!("/sys/dev/block/{mm}"),
         (None, Some(name)) => format!("/sys/class/block/{name}"),
         (None, None) => return Err(format!("'{target}' is not mounted and is not a device")),
@@ -403,7 +420,12 @@ fn resolve_target(target: &str) -> Result<(String, u32, String, Option<(String, 
         .ok_or("no parent disk in sysfs")?
         .to_string_lossy()
         .into_owned();
-    Ok((format!("/dev/{diskname}"), partnum, format!("/dev/{partname}"), mount))
+    Ok(Some((
+        format!("/dev/{diskname}"),
+        partnum,
+        format!("/dev/{partname}"),
+        mount,
+    )))
 }
 
 /// Tell the kernel the partition's new size (BLKPG resize — allowed while

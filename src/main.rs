@@ -1,8 +1,11 @@
+mod accounts;
 mod apply;
+mod cmdline;
 mod config;
 mod datasource;
 mod ec2;
 mod growpart;
+mod http;
 
 use datasource::DsMode;
 
@@ -11,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const STATE_DIR: &str = "/var/lib/tinycloudinit";
+/// Its presence turns this program off at boot.
+const DISABLED: &str = "/etc/tinycloudinit.disabled";
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Ctx {
@@ -19,6 +25,11 @@ pub struct Ctx {
 }
 
 fn main() -> ExitCode {
+    // An init that is not systemd may start this program with no environment,
+    // and runcmd and user scripts need to find their commands.
+    if std::env::var_os("PATH").is_none_or(|path| path.is_empty()) {
+        std::env::set_var("PATH", DEFAULT_PATH);
+    }
     let mut seed_dir: Option<String> = None;
     let mut state_dir = STATE_DIR.to_string();
     let mut dry_run = false;
@@ -90,7 +101,7 @@ fn usage_error(msg: &str) -> ExitCode {
 
 fn print_help() {
     println!(
-        "tinycloudinit {VERSION} — tiny cloud-init (NoCloud) for small images
+        "tinycloudinit {VERSION} — tiny cloud-init (NoCloud, EC2) for small images
 
 USAGE:
     tinycloudinit [OPTIONS]
@@ -98,6 +109,8 @@ USAGE:
 OPTIONS:
     --seed <DIR>        Use DIR as the seed (must contain meta-data/user-data)
     --datasource <DS>   auto (default), nocloud, or ec2
+                        (auto and nocloud follow the kernel command line's
+                        ds=nocloud;s=<url>;i=<instance-id>;h=<hostname>)
     --grow <TARGET>     Just grow the partition backing TARGET (a mountpoint
                         like / or a partition device) and resize its
                         filesystem, then exit
@@ -116,7 +129,30 @@ fn run(
     dry_run: bool,
     force: bool,
 ) -> Result<(), String> {
-    let seed = match datasource::find(seed_dir, state_dir, mode)? {
+    let by_hand = force || dry_run || seed_dir.is_some();
+    if !by_hand && Path::new(DISABLED).exists() {
+        println!("tinycloudinit: {DISABLED} exists; nothing to do");
+        return Ok(());
+    }
+    let marker = Path::new(state_dir).join("instance-id");
+    let initialized = |id: &str| {
+        let done = !force
+            && !dry_run
+            && fs::read_to_string(&marker).is_ok_and(|previous| previous.trim() == id);
+        if done {
+            println!("tinycloudinit: instance '{id}' already initialized; nothing to do");
+        }
+        done
+    };
+    let cmdline = cmdline::read().filter(|_| mode != DsMode::Ec2 && seed_dir.is_none());
+    // An instance that the command line names needs no seed to be recognized,
+    // so a later boot does not depend on the seed's server.
+    if let Some(id) = cmdline.as_ref().and_then(|ds| ds.instance_id.as_deref()) {
+        if initialized(id) {
+            return Ok(());
+        }
+    }
+    let seed = match datasource::find(seed_dir, state_dir, mode, cmdline.as_ref())? {
         Some(s) => s,
         None => {
             println!("tinycloudinit: no datasource found; nothing to do");
@@ -125,7 +161,7 @@ fn run(
     };
     println!("tinycloudinit: datasource: {}", seed.source);
 
-    let meta: config::MetaData = if seed.meta_data.trim().is_empty() {
+    let mut meta: config::MetaData = if seed.meta_data.trim().is_empty() {
         Default::default()
     } else {
         match serde_yaml::from_str(&seed.meta_data) {
@@ -136,21 +172,14 @@ fn run(
             }
         }
     };
+    meta.instance_id = seed.instance_id.clone().or(meta.instance_id);
+    meta.local_hostname = seed.local_hostname.clone().or(meta.local_hostname);
     let instance_id = meta
         .instance_id
         .clone()
         .unwrap_or_else(|| "nocloud".to_string());
-
-    let marker = Path::new(state_dir).join("instance-id");
-    if !force && !dry_run {
-        if let Ok(prev) = fs::read_to_string(&marker) {
-            if prev.trim() == instance_id {
-                println!(
-                    "tinycloudinit: instance '{instance_id}' already initialized; nothing to do"
-                );
-                return Ok(());
-            }
-        }
+    if initialized(&instance_id) {
+        return Ok(());
     }
 
     let ctx = Ctx {

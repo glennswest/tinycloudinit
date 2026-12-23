@@ -1,17 +1,19 @@
 # tinycloudinit
 
 A tiny cloud-init replacement in Rust for small Fedora (and other Linux)
-images. Single static binary (~700 KB, musl), no Python, no dependencies on
-the target beyond `useradd`/`chpasswd` from shadow-utils. Implements the
-NoCloud and EC2 (IMDS) datasources and the most-used subset of
-`#cloud-config`.
+images. Single static binary (musl), no Python, and nothing that the target
+has to have: no systemd, no shadow-utils, and a shell only for what your seed
+runs in one. Implements the NoCloud and EC2 (IMDS) datasources and the
+most-used subset of `#cloud-config`.
 
 ## What it does
 
-On boot (systemd oneshot, after `network-online.target`, before `sshd`):
+On boot (systemd oneshot, after `network-online.target`, before `sshd`; or a
+step of any other init, see [docs/no-systemd.md](docs/no-systemd.md)):
 
 1. **Finds a seed**, in order (`--datasource auto`, the default):
    - `--seed <dir>` on the command line
+   - `ds=nocloud;s=<url>` on the **kernel command line** (below)
    - `/var/lib/tinycloudinit/seed/` on the local filesystem
    - a block device with filesystem label `cidata`/`CIDATA` (iso9660 or vfat),
      or any iso9660/vfat block device containing `meta-data`/`user-data`
@@ -28,6 +30,43 @@ On boot (systemd oneshot, after `network-online.target`, before `sshd`):
    (run-once-per-instance semantics; `--force` overrides).
 3. **Applies the configuration** and records the instance-id.
 
+### The kernel command line
+
+Linux cloud-init's parameter, as one word, `ds=nocloud` or `ds=nocloud-net`:
+
+```
+ds=nocloud;s=http://forge.example/seeds/node1/;i=iid-node1-001;h=node1
+```
+
+| Part | Meaning |
+|---|---|
+| `s=`, `seedfrom=` | base of the seed: `meta-data` and `user-data` are fetched from below it. `http://`, or a local directory (`/dir/` or `file:///dir/`). A `%s` in it stands for the file name; with a query (`?file=`) the name is appended as it is |
+| `i=`, `instance-id=` | wins over the seed's `instance-id`. An instance that is already initialized is then known without fetching the seed, so later boots do not need its server |
+| `h=`, `local-hostname=` | wins over the seed's `local-hostname` |
+
+- The server is retried for up to 30 s, so the network may still be coming up.
+  A file that it answers with 404 is absent; any other failure is retried, and
+  half a seed is never applied. Up to 5 redirects are followed.
+- If the seed cannot be read, the local seed and `cidata` devices are tried,
+  without `i=` and `h=`. Finding none of them is an error (exit status 1).
+- `ds=nocloud` leaves EC2 out, with or without `s=`. `--datasource ec2` and
+  `--seed` ignore the parameter.
+- There is no TLS: `https://` is refused. Whoever controls the network path can
+  change an `http://` seed, so use one on a network you trust.
+- In a GRUB configuration quote the word for its `;`: `"ds=nocloud;s=…"`.
+
+### Users without shadow-utils
+
+Where `useradd` is absent, users are added to `/etc/passwd`, `/etc/shadow`,
+`/etc/group` and (if there is one) `/etc/gshadow` directly, as `useradd -m`
+would: a group of the user's own with the same number, ranges, ages and home
+mode from `/etc/login.defs`, defaults from `/etc/default/useradd`, the home
+from `/etc/skel`, the password locked. Two things differ: a group in `groups`
+that does not exist is created, and without a default the shell is root's.
+Password hashes are set in `/etc/shadow` the same way where `chpasswd` or
+`usermod` is absent. Each file is replaced in one step under the lock that
+shadow-utils uses, and the previous one is kept as `/etc/passwd-` and so on.
+
 ## Supported user-data
 
 `#cloud-config` (YAML) with this subset:
@@ -36,10 +75,11 @@ On boot (systemd oneshot, after `network-online.target`, before `sshd`):
 |---|---|
 | `hostname`, `fqdn` | writes `/etc/hostname` + `sethostname(2)` |
 | `manage_etc_hosts` | `true` writes a minimal `/etc/hosts` with the fqdn |
-| `users` | `name`, `gecos`, `shell`, `homedir`, `groups` (string or list), `sudo` (string or list), `passwd` (crypt hash, via `chpasswd -e`), `lock_passwd`, `system`, `ssh_authorized_keys` |
+| `users` | `name`, `gecos`, `shell`, `homedir`, `groups` (string or list), `sudo` (string or list), `passwd` (crypt hash), `lock_passwd`, `system`, `ssh_authorized_keys` |
 | `ssh_authorized_keys` | top-level keys are installed for **root** |
 | `write_files` | `path`, `content`, `encoding` (`plain`/`b64`), `permissions` (quote it: `'0644'`), `owner` (`user` or `user:group`), `append` |
 | `runcmd` | string (run via `/bin/sh -c`) or argv list; failures are logged, not fatal |
+| `growpart`, `resize_rootfs` | on by default for `/`; `mode: off` or `false` turns it off. A root that is on no partition, such as a live system's overlay, is left alone |
 | `final_message` | printed at the end |
 
 User-data starting with `#!` is executed as a script instead (once per
@@ -51,8 +91,8 @@ On EC2, user-data fetched from IMDS goes through the same paths: a
 `#cloud-config` document is applied, a `#!` script is executed. Anything else
 is ignored (multi-part MIME is not supported).
 
-Not implemented (by design, keep it tiny): network config (use DHCP /
-NetworkManager), package installation, growpart, multi-part MIME, vendor-data.
+Left out, to keep it tiny: network config (use DHCP / NetworkManager), package
+installation, multi-part MIME, vendor-data.
 
 ## Comparison with cloud-init
 
@@ -62,19 +102,19 @@ v0.3.0):
 | | tinycloudinit | cloud-init |
 |---|---|---|
 | Footprint | **705 KB** single static binary | 7.1 MB package + Python runtime (113 MB `/usr/lib/python3.14` incl. stdlib) |
-| Runtime deps | shadow-utils, `/bin/sh` | Python interpreter, PyYAML, Jinja2, … |
+| Runtime deps | none (`/bin/sh` for `runcmd` strings) | Python interpreter, PyYAML, Jinja2, … |
 | Boot services | 1 oneshot | 4 stages / 5 services |
 | Boot time (seed on cidata device) | **7 ms** | ~1.7 s total across services on the same VM |
 | Boot time (EC2 IMDS) | 15 ms after network-online | similar staging plus per-module overhead |
 | Datasources | NoCloud, EC2 IMDS | ~40 (all major clouds) |
 | user-data | `#cloud-config` subset, `#!` scripts | full: MIME multi-part, jinja templates, vendor-data, … |
-| Modules | hostname, hosts, users/sudo/ssh, write_files, runcmd | 50+ (growpart, packages, network config, disk setup, …) |
+| Modules | hostname, hosts, users/sudo/ssh, write_files, runcmd, growpart | 50+ (packages, network config, disk setup, …) |
 
 Timings above are from `systemd-analyze blame` and repeated runs of the
 binary; cloud-init's numbers exclude its one-time package-install module.
 
 Use real cloud-init when you need its datasource breadth, network
-configuration, disk/partition handling, or package installation. Use
+configuration, disk setup, or package installation. Use
 tinycloudinit when the image is small, boots on NoCloud or EC2, and the goal
 is an interpreter-free image that is ready milliseconds after the disks and
 network are up.
@@ -119,13 +159,17 @@ install -m 0644 systemd/tinycloudinit.service /etc/systemd/system/
 systemctl enable tinycloudinit.service
 ```
 
-To disable without uninstalling: `touch /etc/tinycloudinit.disabled`.
+To disable without uninstalling: `touch /etc/tinycloudinit.disabled`. The
+binary honours the file itself, so it works without systemd too; `--force`,
+`--dry-run` and `--seed` run all the same.
+
+Without systemd: [docs/no-systemd.md](docs/no-systemd.md).
 
 ## CLI
 
 ```
 tinycloudinit [--seed DIR] [--datasource auto|nocloud|ec2] [--state-dir DIR]
-              [--dry-run] [--force] [--version]
+              [--grow TARGET] [--dry-run] [--force] [--version]
 ```
 
 `--dry-run` prints what would be done without touching the system — useful for
@@ -137,16 +181,16 @@ tinycloudinit --seed ./myseed --dry-run
 
 ## Building
 
-Builds run on `dev.g8.lo` (see `CLAUDE.md`). Release binaries are static musl
-builds:
-
 ```bash
-export CARGO_TARGET_DIR=/build/cargo/tinycloudinit
 cargo test
-cargo build --release --target x86_64-unknown-linux-musl
+deploy/build.sh          # static x86_64 and aarch64 binaries, archives and SHA256SUMS in tmp/out
+test/boot/run.sh tmp/out/bin/x86_64/tinycloudinit    # boots it in QEMU
 ```
 
-Prebuilt binaries are attached to [GitHub releases](https://github.com/glennswest/tinycloudinit/releases).
+`deploy/check.sh` runs all of it. Prebuilt archives are attached to
+[GitHub releases](https://github.com/glennswest/tinycloudinit/releases).
+`SHA256SUMS` there names the archives and the binaries in them, so an image
+build can pin either.
 
 ## Sister projects
 

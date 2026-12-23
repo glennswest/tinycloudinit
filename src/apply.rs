@@ -1,3 +1,4 @@
+use crate::accounts::{Accounts, NewUser};
 use crate::config::{
     decode_content, parse_mode, CloudConfig, Cmd, MetaData, SudoVal, UserEntry, UserSpec, WriteFile,
 };
@@ -5,7 +6,7 @@ use crate::datasource::Seed;
 use crate::Ctx;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, String>;
@@ -129,42 +130,39 @@ fn apply_user(entry: &UserEntry, ctx: &Ctx) -> Result<()> {
     }
     let name = spec.name.as_str();
 
-    if passwd_entry(name).is_none() {
-        let mut args: Vec<String> = Vec::new();
-        if spec.system.unwrap_or(false) {
-            args.push("--system".into());
-        } else {
-            args.push("-m".into());
-        }
-        if let Some(g) = &spec.gecos {
-            args.push("-c".into());
-            args.push(g.clone());
-        }
-        if let Some(s) = &spec.shell {
-            args.push("-s".into());
-            args.push(s.clone());
-        }
-        if let Some(h) = &spec.homedir {
-            args.push("-d".into());
-            args.push(h.clone());
-        }
-        if let Some(g) = &spec.groups {
-            let joined = g.joined();
-            if !joined.is_empty() {
-                args.push("-G".into());
-                args.push(joined);
-            }
-        }
-        args.push(name.to_string());
-        run_tool(ctx, "useradd", &args)?;
-    } else {
+    let accounts = Accounts::system();
+    if accounts.exists(name) {
         println!("tinycloudinit: user '{name}' already exists");
+    } else if let Some(useradd) = find_tool("useradd") {
+        run_tool(ctx, &useradd, &useradd_args(&spec))?;
+    } else if ctx.dry_run {
+        println!("DRY: would add user '{name}'");
+    } else {
+        accounts.add_user(&NewUser {
+            name: spec.name.clone(),
+            gecos: spec.gecos.clone().unwrap_or_default(),
+            shell: spec.shell.clone(),
+            home: spec.homedir.clone(),
+            groups: spec.groups.as_ref().map(|g| g.names()).unwrap_or_default(),
+            system: spec.system.unwrap_or(false),
+        })?;
+        println!("tinycloudinit: user '{name}' added");
     }
 
     if let Some(hash) = &spec.passwd {
-        chpasswd(name, hash, ctx)?;
-        if spec.lock_passwd == Some(false) {
-            run_tool(ctx, "usermod", &["-U".into(), name.to_string()])?;
+        let unlock = spec.lock_passwd == Some(false);
+        match (find_tool("chpasswd"), find_tool("usermod")) {
+            (Some(chpasswd), Some(usermod)) => {
+                set_password(&chpasswd, name, hash, ctx)?;
+                if unlock {
+                    run_tool(ctx, &usermod, &["-U".into(), name.to_string()])?;
+                }
+            }
+            _ if ctx.dry_run => println!("DRY: would set password hash for '{name}'"),
+            _ => {
+                accounts.set_password(name, hash, unlock)?;
+                println!("tinycloudinit: password set for '{name}'");
+            }
         }
     }
 
@@ -178,6 +176,29 @@ fn apply_user(entry: &UserEntry, ctx: &Ctx) -> Result<()> {
         install_ssh_keys(name, &spec.ssh_authorized_keys, ctx)?;
     }
     Ok(())
+}
+
+fn useradd_args(spec: &UserSpec) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if spec.system.unwrap_or(false) {
+        args.push("--system".into());
+    } else {
+        args.push("-m".into());
+    }
+    let groups = spec.groups.as_ref().map(|g| g.joined());
+    for (option, value) in [
+        ("-c", spec.gecos.as_ref()),
+        ("-s", spec.shell.as_ref()),
+        ("-d", spec.homedir.as_ref()),
+        ("-G", groups.as_ref().filter(|g| !g.is_empty())),
+    ] {
+        if let Some(value) = value {
+            args.push(option.into());
+            args.push(value.clone());
+        }
+    }
+    args.push(spec.name.clone());
+    args
 }
 
 fn write_sudoers(name: &str, lines: &[String], ctx: &Ctx) -> Result<()> {
@@ -202,13 +223,13 @@ fn write_sudoers(name: &str, lines: &[String], ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn chpasswd(name: &str, hash: &str, ctx: &Ctx) -> Result<()> {
+fn set_password(chpasswd: &Path, name: &str, hash: &str, ctx: &Ctx) -> Result<()> {
     if ctx.dry_run {
         println!("DRY: would set password hash for '{name}'");
         return Ok(());
     }
     use std::io::Write;
-    let mut child = Command::new("chpasswd")
+    let mut child = Command::new(chpasswd)
         .arg("-e")
         .stdin(Stdio::piped())
         .spawn()
@@ -235,9 +256,11 @@ fn install_ssh_keys(user: &str, keys: &[String], ctx: &Ctx) -> Result<()> {
         println!("DRY: would install {} ssh key(s) for '{user}'", keys.len());
         return Ok(());
     }
-    let (uid, gid, home) =
-        passwd_entry(user).ok_or_else(|| format!("user '{user}' not found for ssh keys"))?;
-    let sshdir = Path::new(&home).join(".ssh");
+    let account = Accounts::system()
+        .user(user)
+        .ok_or_else(|| format!("user '{user}' not found for ssh keys"))?;
+    let (uid, gid) = (account.uid, account.gid);
+    let sshdir = Path::new(&account.home).join(".ssh");
     fs::create_dir_all(&sshdir).map_err(|e| format!("mkdir {}: {e}", sshdir.display()))?;
     fs::set_permissions(&sshdir, fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("chmod {}: {e}", sshdir.display()))?;
@@ -298,12 +321,15 @@ fn write_file(f: &WriteFile, ctx: &Ctx) -> Result<()> {
         .map_err(|e| format!("chmod {}: {e}", f.path))?;
     if let Some(owner) = &f.owner {
         let (user, group) = owner.split_once(':').unwrap_or((owner.as_str(), ""));
-        let (uid, gid, _) =
-            passwd_entry(user).ok_or_else(|| format!("write_files owner '{user}' not found"))?;
+        let accounts = Accounts::system();
+        let account = accounts
+            .user(user)
+            .ok_or_else(|| format!("write_files owner '{user}' not found"))?;
+        let uid = account.uid;
         let gid = if group.is_empty() {
-            gid
+            account.gid
         } else {
-            group_id(group).ok_or_else(|| format!("write_files group '{group}' not found"))?
+            accounts.group_id(group).ok_or_else(|| format!("write_files group '{group}' not found"))?
         };
         std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {}: {e}", f.path))?;
@@ -355,12 +381,26 @@ fn run_user_script(script: &str, ctx: &Ctx) -> Result<()> {
 
 // ---- helpers -----------------------------------------------------------
 
-fn run_tool(ctx: &Ctx, program: &str, args: &[String]) -> Result<()> {
+/// A tool in `PATH` or, because an init may pass a short one, in the usual
+/// directories.
+fn find_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .chain(["/usr/sbin", "/usr/bin", "/sbin", "/bin"].map(PathBuf::from))
+        .map(|dir| dir.join(name))
+        .find(|tool| {
+            fs::metadata(tool).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+fn run_tool(ctx: &Ctx, tool: &Path, args: &[String]) -> Result<()> {
+    let program = tool.file_name().unwrap_or_default().to_string_lossy();
     if ctx.dry_run {
         println!("DRY: {program} {}", args.join(" "));
         return Ok(());
     }
-    let st = Command::new(program)
+    let st = Command::new(tool)
         .args(args)
         .status()
         .map_err(|e| format!("failed to run {program}: {e}"))?;
@@ -369,29 +409,6 @@ fn run_tool(ctx: &Ctx, program: &str, args: &[String]) -> Result<()> {
     } else {
         Err(format!("{program} {} exited with {st}", args.join(" ")))
     }
-}
-
-/// uid, gid, home from /etc/passwd.
-fn passwd_entry(name: &str) -> Option<(u32, u32, String)> {
-    let data = fs::read_to_string("/etc/passwd").ok()?;
-    for line in data.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        if f.len() >= 6 && f[0] == name {
-            return Some((f[2].parse().ok()?, f[3].parse().ok()?, f[5].to_string()));
-        }
-    }
-    None
-}
-
-fn group_id(name: &str) -> Option<u32> {
-    let data = fs::read_to_string("/etc/group").ok()?;
-    for line in data.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        if f.len() >= 3 && f[0] == name {
-            return f[2].parse().ok();
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -444,5 +461,25 @@ mod tests {
         write_file(&f, &ctx).unwrap();
         assert!(!target.exists());
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn useradd_gets_the_same_arguments() {
+        let spec = UserSpec {
+            name: "glenn".into(),
+            gecos: Some("Glenn".into()),
+            groups: Some(crate::config::Groups::Str("wheel, adm".into())),
+            ..Default::default()
+        };
+        assert_eq!(
+            useradd_args(&spec),
+            ["-m", "-c", "Glenn", "-G", "wheel,adm", "glenn"]
+        );
+    }
+
+    #[test]
+    fn tools_are_found_without_a_path_entry() {
+        assert!(find_tool("sh").is_some_and(|p| p.is_absolute()));
+        assert_eq!(find_tool("no-such-tool-here"), None);
     }
 }

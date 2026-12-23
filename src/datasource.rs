@@ -1,13 +1,19 @@
+use crate::cmdline::CmdlineDs;
+use crate::http;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+#[derive(Debug, Default)]
 pub struct Seed {
     pub source: String,
     pub meta_data: String,
     pub user_data: Option<String>,
+    /// From the kernel command line; these win over `meta_data`.
+    pub instance_id: Option<String>,
+    pub local_hostname: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,17 +26,130 @@ pub enum DsMode {
 /// How long the parallel probes race in Auto mode.
 const PARALLEL_WAIT: Duration = Duration::from_secs(10);
 
+/// How long to wait for the server of an HTTP seed. The network may still be
+/// coming up when this program starts.
+const HTTP_WAIT: Duration = Duration::from_secs(30);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Locate a seed. Search order (mode Auto):
 /// 1. explicit `--seed DIR`
-/// 2. `<state-dir>/seed/` on the local filesystem
-/// 3. (linux) one immediate pass over `cidata`/`CIDATA` labels and
+/// 2. `ds=nocloud;s=<url or directory>` on the kernel command line
+/// 3. `<state-dir>/seed/` on the local filesystem
+/// 4. (linux) one immediate pass over `cidata`/`CIDATA` labels and
 ///    iso9660/vfat block devices containing `meta-data`/`user-data`
-/// 4. NoCloud device wait loop and EC2 IMDS (IMDSv2, v1 fallback) probed
+/// 5. NoCloud device wait loop and EC2 IMDS (IMDSv2, v1 fallback) probed
 ///    in parallel for up to 10 s — the first seed found wins
-pub fn find(seed_dir: Option<&str>, state_dir: &str, mode: DsMode) -> Result<Option<Seed>, String> {
+///
+/// `ds=nocloud` on the command line leaves EC2 out of Auto. If the seed it
+/// names cannot be read, the later sources are still tried, and finding none
+/// is an error.
+pub fn find(
+    seed_dir: Option<&str>,
+    state_dir: &str,
+    mode: DsMode,
+    cmdline: Option<&CmdlineDs>,
+) -> Result<Option<Seed>, String> {
     if let Some(dir) = seed_dir {
         return read_seed_dir(Path::new(dir)).map(Some);
     }
+    let Some(ds) = cmdline.filter(|_| mode != DsMode::Ec2) else {
+        return search(state_dir, mode);
+    };
+    let with_overrides = |mut seed: Seed| {
+        seed.instance_id = ds.instance_id.clone();
+        seed.local_hostname = ds.local_hostname.clone();
+        seed
+    };
+    if let Some(from) = &ds.seed_from {
+        let error = match read_seed_from(from, HTTP_WAIT) {
+            Ok(seed) => return Ok(Some(with_overrides(seed))),
+            Err(e) => format!("ds=nocloud on the kernel command line: {e}"),
+        };
+        eprintln!("tinycloudinit: warning: {error}; trying other seeds");
+        // Without the overrides: this is not the instance they name, and the
+        // named seed must still be applied when it can be read.
+        return match search(state_dir, DsMode::NoCloud)? {
+            Some(seed) => Ok(Some(seed)),
+            None => Err(error),
+        };
+    }
+    let found = search(state_dir, DsMode::NoCloud)?;
+    if found.is_none() && ds.instance_id.is_none() && ds.local_hostname.is_none() {
+        return Ok(None);
+    }
+    let seed = found.unwrap_or_else(|| Seed {
+        source: "kernel command line".into(),
+        ..Default::default()
+    });
+    Ok(Some(with_overrides(seed)))
+}
+
+/// Read the seed that `s=` names.
+fn read_seed_from(from: &str, wait: Duration) -> Result<Seed, String> {
+    if from.starts_with('/') {
+        return read_seed_dir(Path::new(from));
+    }
+    if let Some(path) = from.strip_prefix("file://") {
+        return read_seed_dir(Path::new(path));
+    }
+    http::Url::parse(from)?;
+    let deadline = Instant::now() + wait;
+    let mut waiting = false;
+    loop {
+        match fetch_seed(from) {
+            Ok(Some(seed)) => return Ok(seed),
+            Ok(None) => return Err(format!("{from} has neither meta-data nor user-data")),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(e) if !waiting => {
+                println!("tinycloudinit: waiting for the seed: {e}");
+                waiting = true;
+            }
+            Err(_) => {}
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// One attempt. A file the server says it does not have is absent; any other
+/// failure is an error, so that half a seed is never applied.
+fn fetch_seed(base: &str) -> Result<Option<Seed>, String> {
+    let fetch = |name: &str| -> Result<Option<String>, String> {
+        let url = seed_url(base, name);
+        let response = http::get(&url, HTTP_TIMEOUT).map_err(|e| format!("{url}: {e}"))?;
+        match response.code {
+            200 => Ok(Some(String::from_utf8_lossy(&response.body).into_owned())),
+            404 | 410 => Ok(None),
+            code => Err(format!("{url}: HTTP status {code}")),
+        }
+    };
+    let meta_data = fetch("meta-data")?;
+    let user_data = fetch("user-data")?;
+    if meta_data.is_none() && user_data.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Seed {
+        source: base.to_string(),
+        meta_data: meta_data.unwrap_or_default(),
+        user_data,
+        ..Default::default()
+    }))
+}
+
+/// The URL of a seed file, by cloud-init's rules: `%s` in the base stands for
+/// the name; otherwise the name is appended, after a '/' unless the base has
+/// a query.
+fn seed_url(base: &str, name: &str) -> String {
+    if base.contains("%s") {
+        base.replace("%s", name)
+    } else if base.ends_with('/') || base.contains('?') {
+        format!("{base}{name}")
+    } else {
+        format!("{base}/{name}")
+    }
+}
+
+/// The sources that need no naming.
+fn search(state_dir: &str, mode: DsMode) -> Result<Option<Seed>, String> {
     if mode != DsMode::Ec2 {
         let local = Path::new(state_dir).join("seed");
         if local.join("meta-data").exists() || local.join("user-data").exists() {
@@ -109,6 +228,7 @@ fn read_seed_dir(dir: &Path) -> Result<Seed, String> {
         source: dir.display().to_string(),
         meta_data,
         user_data,
+        ..Default::default()
     })
 }
 
@@ -216,5 +336,94 @@ mod linux {
         unsafe {
             libc::umount(m.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::{test_ok, test_server};
+
+    fn no_state() -> String {
+        "/nonexistent/tinycloudinit".to_string()
+    }
+
+    fn ds(from: &str) -> CmdlineDs {
+        CmdlineDs {
+            seed_from: Some(from.to_string()),
+            instance_id: Some("iid-cmdline".into()),
+            local_hostname: None,
+        }
+    }
+
+    #[test]
+    fn seed_urls() {
+        assert_eq!(seed_url("http://h/a/", "user-data"), "http://h/a/user-data");
+        assert_eq!(seed_url("http://h/a", "user-data"), "http://h/a/user-data");
+        assert_eq!(seed_url("http://h/?f=", "user-data"), "http://h/?f=user-data");
+        assert_eq!(seed_url("http://h/%s.txt", "meta-data"), "http://h/meta-data.txt");
+    }
+
+    #[test]
+    fn http_seed_with_overrides() {
+        let base = test_server(vec![
+            ("/s/meta-data", vec![test_ok("instance-id: iid-server\n")]),
+            ("/s/user-data", vec![test_ok("#cloud-config\n")]),
+        ]);
+        let ds = ds(&format!("{base}/s"));
+        let seed = find(None, &no_state(), DsMode::Auto, Some(&ds))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seed.meta_data, "instance-id: iid-server\n");
+        assert_eq!(seed.user_data.as_deref(), Some("#cloud-config\n"));
+        assert_eq!(seed.instance_id.as_deref(), Some("iid-cmdline"));
+    }
+
+    #[test]
+    fn a_server_error_is_retried_and_never_half_a_seed() {
+        let busy = "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n".to_string();
+        let base = test_server(vec![
+            ("/meta-data", vec![test_ok("instance-id: a\n")]),
+            ("/user-data", vec![busy.clone(), test_ok("#!/bin/sh\n")]),
+            ("/down/meta-data", vec![test_ok("instance-id: a\n")]),
+            ("/down/user-data", vec![busy]),
+        ]);
+        let seed = read_seed_from(&base, Duration::from_secs(10)).unwrap();
+        assert_eq!(seed.user_data.as_deref(), Some("#!/bin/sh\n"));
+        let error = read_seed_from(&format!("{base}/down/"), Duration::ZERO).unwrap_err();
+        assert!(error.contains("503"), "{error}");
+    }
+
+    #[test]
+    fn seeds_that_can_never_be_read_fail_at_once() {
+        let base = test_server(vec![]);
+        let start = Instant::now();
+        assert!(read_seed_from(&base, HTTP_WAIT).is_err());
+        assert!(read_seed_from("https://h/", HTTP_WAIT).is_err());
+        assert!(read_seed_from("/nonexistent/seed/", HTTP_WAIT).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_failed_named_seed_falls_back_without_its_overrides() {
+        let state = std::env::temp_dir().join(format!("tci-fallback-{}", std::process::id()));
+        fs::create_dir_all(state.join("seed")).unwrap();
+        fs::write(state.join("seed/meta-data"), "instance-id: iid-local\n").unwrap();
+        let ds = ds("/nonexistent/seed/");
+        let seed = find(None, state.to_str().unwrap(), DsMode::Auto, Some(&ds))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seed.meta_data, "instance-id: iid-local\n");
+        assert_eq!(seed.instance_id, None);
+        // `ds=nocloud;i=…` without a seed of its own names the found one.
+        let ds = CmdlineDs {
+            seed_from: None,
+            ..ds
+        };
+        let seed = find(None, state.to_str().unwrap(), DsMode::Auto, Some(&ds))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seed.instance_id.as_deref(), Some("iid-cmdline"));
+        fs::remove_dir_all(&state).ok();
     }
 }

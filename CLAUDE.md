@@ -6,7 +6,7 @@ datasource + `#cloud-config` subset. Single static musl binary.
 ## Version
 
 - Current: **1.0.0** (stable — full semver contract applies)
-- Version locations: `Cargo.toml` only (binary reports it via `CARGO_PKG_VERSION`).
+- Version locations: `Cargo.toml` and its entry in `Cargo.lock` (binary reports it via `CARGO_PKG_VERSION`).
 
 ## Build & Release
 
@@ -28,12 +28,20 @@ Release process:
 
 - `src/main.rs` — CLI, instance-id gate, orchestration.
 - `src/datasource.rs` — seed discovery and `--datasource` mode ordering; linux-only mount(2) code behind `cfg(target_os = "linux")`.
-- `src/ec2.rs` — EC2 IMDS client (IMDSv2 + v1 fallback) with a minimal built-in HTTP/1.1 client.
+- `src/cmdline.rs` — `ds=nocloud;s=…;i=…;h=…` from `/proc/cmdline`.
+- `src/http.rs` — minimal HTTP/1.1 client (no TLS) for IMDS and HTTP seeds.
+- `src/ec2.rs` — EC2 IMDS datasource (IMDSv2 + v1 fallback).
+- `src/accounts.rs` — passwd/shadow/group/gshadow: lookups, and useradd/chpasswd in Rust.
+- `src/growpart.rs` — partition and filesystem grow.
 - `src/config.rs` — serde structs for meta-data and cloud-config; parsing helpers + tests.
 - `src/apply.rs` — modules: hostname, /etc/hosts, users, sudoers, ssh keys, write_files, runcmd, user scripts.
 - `systemd/tinycloudinit.service` — oneshot, before sshd.
 
-External tools used on the target: `useradd`, `usermod`, `chpasswd` (shadow-utils), `/bin/sh`.
+- `test/boot/` — QEMU boot test: `run.sh` and its PID 1, `init.rs`.
+
+External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
+(used when present, else `accounts.rs`), `/bin/sh` for `runcmd` strings,
+`resize2fs`/`xfs_growfs`/`btrfs` for the filesystem resize.
 
 ## Work Plan
 
