@@ -56,5 +56,9 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] `ds=nocloud[-net];s=<url>;i=<id>;h=<name>` from `/proc/cmdline`, HTTP seed with retry
   - [x] static musl build with `SHA256SUMS`, QEMU boot test without systemd, shadow-utils or shell
   - [ ] proof on Lite's live ISO on StormKernel: `cidata` CD and HTTP seed (stormcos-lite#39)
+- [ ] v1.2.0, #1 (owner, 2026-12-23: cloud-init provides the SSH details):
+  - [ ] `network-config` v1 and v2 (`src/network.rs`, `src/netlink.rs`): static, routes, DNS, DHCP, match by MAC; kept and applied at each boot; `--network` for an init to run before its own DHCP. Not under systemd, where a network manager owns the cards
+  - [ ] `ssh_keys`, `ssh_pwauth`, `disable_root` and generated host keys (`src/sshd.rs`), in OpenSSH's places (stormshell-admin#61 reads them there)
+  - [ ] boot test of both, release, then the proof on Lite
 - [x] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
-- [ ] Ideas / not planned: network-config v2 subset, package module
+- [ ] Ideas / not planned: package module
