@@ -2,17 +2,23 @@
 
 ## [Unreleased]
 
-### 2026-12-23
+## [v1.1.0] — 2026-12-23
+
+### Added
 - **feat:** Runs on systems without shadow-utils: where `useradd`, `chpasswd` or `usermod` is absent, users, groups and password hashes are written to `/etc/passwd`, `/etc/shadow`, `/etc/group` and `/etc/gshadow` directly, by the rules of `/etc/login.defs`, `/etc/default/useradd` and `/etc/skel` (#1).
 - **feat:** `ds=nocloud;s=<url>;i=<instance-id>;h=<hostname>` and `ds=nocloud-net` on the kernel command line: a seed over HTTP (retried for 30 s) or from a local directory (#1).
 - **feat:** Runs as a step of any init: honours `/etc/tinycloudinit.disabled` itself, sets a `PATH` if it has none, and installs root's keys where `/etc/passwd` has no root (#1). See `docs/no-systemd.md`.
 - **feat:** growpart and resize_rootfs: native GPT and MBR partition grow, kernel notification with BLKPG, filesystem resize, `--grow` CLI.
+
+### Fixed
 - **fix:** growpart says that there is nothing to grow on a root without a partition (overlay, tmpfs) instead of failing, takes the last mount at `/`, and finds the device of a btrfs root.
 - **fix:** An HTTP answer that is shorter than its Content-Length is an error, and a server that keeps the connection open no longer times out.
 - **fix:** growpart compiles, for glibc and for musl, and its sfdisk test reads padded columns (#2).
+
+### Changed
 - **build:** `deploy/check.sh` for `sc-build`: stub check, formatting, tests, clippy without warnings, static musl binaries for x86_64 and aarch64 with `SHA256SUMS`, and a QEMU boot without systemd, shadow-utils or a shell.
 
-### 2026-08-31
+### Documentation
 - **docs:** Sister-projects section (tinystorm, tztiny) with descriptions.
 
 ## [v1.0.0] — 2026-08-30

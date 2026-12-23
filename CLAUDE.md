@@ -5,7 +5,7 @@ datasource + `#cloud-config` subset. Single static musl binary.
 
 ## Version
 
-- Current: **1.0.0** (stable — full semver contract applies)
+- Current: **1.1.0** (stable — full semver contract applies)
 - Version locations: `Cargo.toml` and its entry in `Cargo.lock` (binary reports it via `CARGO_PKG_VERSION`).
 
 ## Build & Release
