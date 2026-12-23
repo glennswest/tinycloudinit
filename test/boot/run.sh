@@ -9,6 +9,11 @@
 #
 #   test/boot/run.sh BINARY       an x86_64 tinycloudinit
 #
+# The CD's network-config (version 2) is applied by `--network` before anything
+# else; the server's (version 1) comes over an address that it then replaces, and
+# gives the two cards each other's names. `dhcp` is init.rs, which only records
+# how it was called.
+#
 # The kernel is that of this machine. init.rs makes the checks.
 set -euo pipefail
 binary=$(realpath "$1")
@@ -25,18 +30,23 @@ kernel=/lib/modules/$release/vmlinuz
 for need in "$kernel" "/lib/modules/$release/modules.dep"; do
   [[ -r $need ]] || { echo "boot test: $need is missing" >&2; exit 1; }
 done
-for tool in qemu-system-x86_64 xorriso cpio python3; do
+for tool in qemu-system-x86_64 xorriso cpio python3 ssh-keygen; do
   command -v "$tool" >/dev/null || { echo "boot test: $tool is missing" >&2; exit 1; }
 done
 echo "== boot test on Linux $release =="
 
 tree=$work/root
-mkdir -p "$tree"/{etc,proc,sys,dev,run,root,modules,usr/sbin,var/lib}
+mkdir -p "$tree"/{etc,proc,sys,dev,run,root,modules,usr/bin,usr/sbin,var/lib}
 rustc --edition=2021 -D warnings --target x86_64-unknown-linux-musl -C opt-level=2 -C panic=abort \
   -C target-feature=+crt-static -C linker-flavor=ld.lld \
   -C linker="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld" \
   init.rs -o "$tree/init"
 install -m 755 "$binary" "$tree/usr/sbin/tinycloudinit"
+ln -s /init "$tree/usr/bin/dhcp"
+ln -s ../run/resolv.conf "$tree/etc/resolv.conf"
+# The host key of the http case, made for this run.
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/hostkey"
+cut -d' ' -f1,2 "$work/hostkey.pub" >"$tree/expected-host-key"
 echo 'root:x:0:0:root:/root:/init' >"$tree/etc/passwd"
 echo 'root:x:0:' >"$tree/etc/group"
 
@@ -86,7 +96,49 @@ runcmd:
 EOF
 }
 seed "$work/cd" iid-cd from-cd
+echo 'ssh_pwauth: false' >>"$work/cd/user-data"
+cat >"$work/cd/network-config" <<'EOF'
+network:
+  version: 2
+  ethernets:
+    first:
+      match: {macaddress: "52:54:00:00:00:01"}
+      set-name: lan0
+      mtu: 1400
+      addresses: [10.0.2.20/24, "fd00:1::20/64"]
+      gateway4: 10.0.2.2
+      nameservers: {addresses: [10.0.2.53], search: [boot.example]}
+EOF
 seed "$work/web/seed" iid-server from-server
+{
+  echo 'disable_root: true'
+  echo 'ssh_pwauth: "yes"'
+  echo 'ssh_keys:'
+  echo '  ed25519_private: |'
+  sed 's/^/    /' "$work/hostkey"
+} >>"$work/web/seed/user-data"
+cat >"$work/web/seed/network-config" <<'EOF'
+version: 1
+config:
+- type: physical
+  name: eth1
+  mac_address: "52:54:00:00:00:01"
+  subnets:
+  - type: static
+    address: 10.0.2.21
+    netmask: 255.255.255.0
+    gateway: 10.0.2.2
+    routes:
+    - {destination: 192.0.2.0/24, gateway: 10.0.2.9}
+- type: physical
+  name: eth0
+  mac_address: "52:54:00:00:00:02"
+  subnets:
+  - type: dhcp
+- type: nameserver
+  address: 10.0.2.53
+  search: boot.example
+EOF
 xorriso -as mkisofs -quiet -V cidata -J -r -o "$work/cidata.iso" "$work/cd" 2>/dev/null
 python3 -u -m http.server --bind 127.0.0.1 --directory "$work/web" 0 >"$work/http.log" 2>&1 &
 server=$!
@@ -112,8 +164,10 @@ boot() { # case kernel-arguments qemu-arguments...
     failed=1
   fi
 }
-nic=(-netdev user,id=net -device e1000e,netdev=net)
-boot cd "ds=nocloud" -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw" -nic none
+nic=(-netdev user,id=a -device e1000e,netdev=a,mac=52:54:00:00:00:01
+  -netdev user,id=b,restrict=on -device e1000e,netdev=b,mac=52:54:00:00:00:02)
+boot cd "ds=nocloud port=$port" "${nic[@]}" \
+  -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw"
 # The host name that init.rs expects is only in the seed on the server.
-boot http "ds=nocloud;s=http://10.0.2.2:$port/seed;i=iid-cmdline" "${nic[@]}"
+boot http "ds=nocloud;s=http://10.0.2.2:$port/seed;i=iid-cmdline port=$port" "${nic[@]}"
 exit "$failed"

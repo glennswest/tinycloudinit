@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 2026-12-23
+- **feat:** `network-config` of a seed, versions 1 and 2, where systemd is not running: addresses, routes, DNS, DHCP, MTU, cards by MAC address, name or driver, and their names. Kept and applied at each boot; `--network` applies it before there is a network (#1).
+- **feat:** `ssh_keys`, `ssh_deletekeys`, `ssh_genkeytypes`, `ssh_pwauth`, `disable_root` and `disable_root_opts`. An instance without an ed25519 host key gets one, without `ssh-keygen` (#1).
+
 ## [v1.1.0] — 2026-12-23
 
 ### Added

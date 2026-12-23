@@ -32,6 +32,8 @@ Release process:
 - `src/http.rs` — minimal HTTP/1.1 client (no TLS) for IMDS and HTTP seeds.
 - `src/ec2.rs` — EC2 IMDS datasource (IMDSv2 + v1 fallback).
 - `src/accounts.rs` — passwd/shadow/group/gshadow: lookups, and useradd/chpasswd in Rust.
+- `src/network.rs` — `network-config` v1/v2: parsing, keeping, applying. `src/netlink.rs` — rtnetlink and interface ioctls.
+- `src/sshd.rs` — host keys and sshd settings in `/etc/ssh`.
 - `src/growpart.rs` — partition and filesystem grow.
 - `src/config.rs` — serde structs for meta-data and cloud-config; parsing helpers + tests.
 - `src/apply.rs` — modules: hostname, /etc/hosts, users, sudoers, ssh keys, write_files, runcmd, user scripts.

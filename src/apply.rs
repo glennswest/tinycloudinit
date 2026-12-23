@@ -21,13 +21,15 @@ pub fn apply(seed: &Seed, meta: &MetaData, ctx: &Ctx) -> Result<()> {
     } else if trimmed.starts_with("#!") {
         crate::growpart::run(None, ctx);
         apply_hostname(None, None, meta, ctx)?;
+        crate::sshd::apply(None, ctx)?;
         run_user_script(user_data, ctx)
     } else {
         if !trimmed.is_empty() {
             println!("tinycloudinit: unrecognized user-data format; ignoring");
         }
         crate::growpart::run(None, ctx);
-        apply_hostname(None, None, meta, ctx)
+        apply_hostname(None, None, meta, ctx)?;
+        crate::sshd::apply(None, ctx)
     }
 }
 
@@ -37,11 +39,14 @@ fn apply_cloud_config(cfg: &CloudConfig, meta: &MetaData, ctx: &Ctx) -> Result<(
     if cfg.manage_etc_hosts.unwrap_or(false) {
         write_etc_hosts(cfg, meta, ctx)?;
     }
+    crate::sshd::apply(Some(cfg), ctx)?;
+    let root_options = crate::sshd::root_key_options(cfg);
+    let root_options = root_options.as_deref();
     for entry in &cfg.users {
-        apply_user(entry, ctx)?;
+        apply_user(entry, root_options, ctx)?;
     }
     if !cfg.ssh_authorized_keys.is_empty() {
-        install_ssh_keys("root", &cfg.ssh_authorized_keys, ctx)?;
+        install_ssh_keys("root", &cfg.ssh_authorized_keys, root_options, ctx)?;
     }
     for f in &cfg.write_files {
         write_file(f, ctx)?;
@@ -121,7 +126,7 @@ fn sethostname(_name: &str) -> std::io::Result<()> {
 
 // ---- users -------------------------------------------------------------
 
-fn apply_user(entry: &UserEntry, ctx: &Ctx) -> Result<()> {
+fn apply_user(entry: &UserEntry, root_options: Option<&str>, ctx: &Ctx) -> Result<()> {
     let spec: UserSpec = match entry {
         UserEntry::Name(n) if n == "default" => {
             println!("tinycloudinit: users: 'default' entry ignored (no default user concept)");
@@ -182,7 +187,8 @@ fn apply_user(entry: &UserEntry, ctx: &Ctx) -> Result<()> {
     }
 
     if !spec.ssh_authorized_keys.is_empty() {
-        install_ssh_keys(name, &spec.ssh_authorized_keys, ctx)?;
+        let options = root_options.filter(|_| name == "root");
+        install_ssh_keys(name, &spec.ssh_authorized_keys, options, ctx)?;
     }
     Ok(())
 }
@@ -260,7 +266,13 @@ fn set_password(chpasswd: &Path, name: &str, hash: &str, ctx: &Ctx) -> Result<()
 
 // ---- ssh keys ----------------------------------------------------------
 
-fn install_ssh_keys(user: &str, keys: &[String], ctx: &Ctx) -> Result<()> {
+/// `options` go in front of each key.
+fn install_ssh_keys(
+    user: &str,
+    keys: &[String],
+    options: Option<&str>,
+    ctx: &Ctx,
+) -> Result<()> {
     if ctx.dry_run {
         println!("DRY: would install {} ssh key(s) for '{user}'", keys.len());
         return Ok(());
@@ -278,13 +290,20 @@ fn install_ssh_keys(user: &str, keys: &[String], ctx: &Ctx) -> Result<()> {
     let mut added = 0;
     for key in keys {
         let key = key.trim();
-        if key.is_empty() || content.lines().any(|l| l.trim() == key) {
+        if key.is_empty() {
+            continue;
+        }
+        let key = match options {
+            Some(options) => format!("{options} {key}"),
+            None => key.to_string(),
+        };
+        if content.lines().any(|l| l.trim() == key) {
             continue;
         }
         if !content.is_empty() && !content.ends_with('\n') {
             content.push('\n');
         }
-        content.push_str(key);
+        content.push_str(&key);
         content.push('\n');
         added += 1;
     }
@@ -295,7 +314,8 @@ fn install_ssh_keys(user: &str, keys: &[String], ctx: &Ctx) -> Result<()> {
         .map_err(|e| format!("chown {}: {e}", sshdir.display()))?;
     std::os::unix::fs::chown(&ak, Some(uid), Some(gid))
         .map_err(|e| format!("chown {}: {e}", ak.display()))?;
-    println!("tinycloudinit: installed {added} ssh key(s) for '{user}'");
+    println!("tinycloudinit: installed {added} ssh key(s) for '{user}'{}",
+        if options.is_some() { ", which may not log in (disable_root)" } else { "" });
     Ok(())
 }
 
@@ -400,7 +420,7 @@ fn run_user_script(script: &str, ctx: &Ctx) -> Result<()> {
 
 /// A tool in `PATH` or, because an init may pass a short one, in the usual
 /// directories.
-fn find_tool(name: &str) -> Option<PathBuf> {
+pub fn find_tool(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())

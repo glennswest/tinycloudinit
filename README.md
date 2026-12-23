@@ -67,6 +67,38 @@ Password hashes are set in `/etc/shadow` the same way where `chpasswd` or
 `usermod` is absent. Each file is replaced in one step under the lock that
 shadow-utils uses, and the previous one is kept as `/etc/passwd-` and so on.
 
+### Network configuration
+
+A `network-config` file beside `meta-data`, version 1 (as Proxmox writes it) or
+version 2 (netplan's form), with or without a `network:` key on top:
+
+```yaml
+version: 2
+ethernets:
+  lan:
+    match: {macaddress: "52:54:00:12:34:56"}
+    set-name: lan0
+    addresses: [192.168.8.50/24, "fd00::50/64"]
+    routes: [{to: default, via: 192.168.8.1}]
+    nameservers: {addresses: [192.168.8.252], search: [g8.lo]}
+```
+
+| | |
+|---|---|
+| Which card | by name (`*` and `?` in version 2), MAC address, driver; renamed with `set-name`, or with a version 1 `mac_address` |
+| Settings | IPv4 and IPv6 addresses, gateways, routes with `metric` and `on-link`, `mtu`, `macaddress`, name servers and search domains |
+| DHCP | IPv4, by running `dhcp -t 15 CARD` (stormshell's client), unless `/run/dhcp/CARD.lease` is there |
+| Off | `config: disabled` |
+
+- It is applied by the program itself, over rtnetlink, **only where systemd is
+  not running**. Under systemd it is left to the network manager.
+- It is kept in `/var/lib/tinycloudinit/network-config` and applied at each boot.
+  `--network` does that before there is a network; see
+  [docs/no-systemd.md](docs/no-systemd.md).
+- A card with static addresses loses its other IPv4 addresses.
+- Bonds, bridges, VLANs and DHCPv6 are named in the log and left out. A setting
+  that fails is logged too, and the rest of the seed is applied.
+
 ## Supported user-data
 
 `#cloud-config` (YAML) with this subset:
@@ -77,6 +109,11 @@ shadow-utils uses, and the previous one is kept as `/etc/passwd-` and so on.
 | `manage_etc_hosts` | `true` writes a minimal `/etc/hosts` with the fqdn |
 | `users` | `name`, `gecos`, `shell`, `homedir`, `groups` (string or list), `sudo` (string or list), `passwd` (crypt hash), `lock_passwd`, `system`, `ssh_authorized_keys` |
 | `ssh_authorized_keys` | top-level keys are installed for **root** |
+| `ssh_keys` | host keys, `ed25519_private`, `ed25519_public`, `ed25519_certificate` and the same for `ecdsa`, `rsa`, `dsa`, into `/etc/ssh/ssh_host_TYPE_key`. A missing public half is taken from the private one |
+| `ssh_genkeytypes` | without `ssh_keys`, host keys that are missing are made: `[ed25519]` by default. Other types need `ssh-keygen` |
+| `ssh_deletekeys` | `true` removes the image's host keys first. Off by default, unlike cloud-init: set it for images that were copied from a running system |
+| `ssh_pwauth` | `true` or `false` sets sshd's `PasswordAuthentication`, in `/etc/ssh/sshd_config.d/50-cloud-init.conf` where that is included, else in `sshd_config`; `unchanged` or absent leaves it |
+| `disable_root`, `disable_root_opts` | `true` puts options before root's keys that refuse the login and name the user to take. Off by default, unlike cloud-init |
 | `write_files` | `path`, `content`, `encoding` (`plain`/`b64`), `permissions` (quote it: `'0644'`), `owner` (`user` or `user:group`), `append` |
 | `runcmd` | string (run via `/bin/sh -c`) or argv list; failures are logged, not fatal |
 | `growpart`, `resize_rootfs` | on by default for `/`; `mode: off` or `false` turns it off. A root that is on no partition, such as a live system's overlay, is left alone |
@@ -91,8 +128,7 @@ On EC2, user-data fetched from IMDS goes through the same paths: a
 `#cloud-config` document is applied, a `#!` script is executed. Anything else
 is ignored (multi-part MIME is not supported).
 
-Left out, to keep it tiny: network config (use DHCP / NetworkManager), package
-installation, multi-part MIME, vendor-data.
+Left out, to keep it tiny: package installation, multi-part MIME, vendor-data.
 
 ## Comparison with cloud-init
 
@@ -108,13 +144,13 @@ v0.3.0):
 | Boot time (EC2 IMDS) | 15 ms after network-online | similar staging plus per-module overhead |
 | Datasources | NoCloud, EC2 IMDS | ~40 (all major clouds) |
 | user-data | `#cloud-config` subset, `#!` scripts | full: MIME multi-part, jinja templates, vendor-data, … |
-| Modules | hostname, hosts, users/sudo/ssh, write_files, runcmd, growpart | 50+ (packages, network config, disk setup, …) |
+| Modules | hostname, hosts, users/sudo/ssh, network config (without systemd), write_files, runcmd, growpart | 50+ (packages, disk setup, …) |
 
 Timings above are from `systemd-analyze blame` and repeated runs of the
 binary; cloud-init's numbers exclude its one-time package-install module.
 
 Use real cloud-init when you need its datasource breadth, network
-configuration, disk setup, or package installation. Use
+configuration under systemd, disk setup, or package installation. Use
 tinycloudinit when the image is small, boots on NoCloud or EC2, and the goal
 is an interpreter-free image that is ready milliseconds after the disks and
 network are up.
@@ -169,7 +205,7 @@ Without systemd: [docs/no-systemd.md](docs/no-systemd.md).
 
 ```
 tinycloudinit [--seed DIR] [--datasource auto|nocloud|ec2] [--state-dir DIR]
-              [--grow TARGET] [--dry-run] [--force] [--version]
+              [--grow TARGET] [--network] [--dry-run] [--force] [--version]
 ```
 
 `--dry-run` prints what would be done without touching the system — useful for

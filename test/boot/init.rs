@@ -1,6 +1,7 @@
 //! PID 1 of the boot test (run.sh). It does what StormCOS Lite's init does
 //! around tinycloudinit, with an empty environment, and checks what came of it.
-//! `/init ran` is the command that the seed's runcmd names.
+//! `/init ran` is the command that the seed's runcmd names. As `dhcp` it records
+//! how tinycloudinit calls a DHCP client.
 
 use std::ffi::{c_char, c_long, c_ulong, c_void, CString};
 use std::fs;
@@ -24,6 +25,7 @@ extern "C" {
 }
 
 const FINIT_MODULE: c_long = 313;
+const FIRST_CARD: &str = "52:54:00:00:00:01";
 const POWER_OFF: i32 = 0x4321_fedc;
 const TINYCLOUDINIT: &str = "/usr/sbin/tinycloudinit";
 
@@ -59,7 +61,10 @@ fn network() {
         let card = fs::read_dir("/sys/class/net")
             .unwrap()
             .flatten()
-            .find(|card| card.path().join("device").exists());
+            .find(|card| {
+                let mac = fs::read_to_string(card.path().join("address"));
+                mac.is_ok_and(|mac| mac.trim() == FIRST_CARD)
+            });
         match card {
             Some(card) => break card.file_name().into_string().unwrap(),
             None if start.elapsed() > Duration::from_secs(20) => {
@@ -91,13 +96,51 @@ fn read(path: &str) -> String {
 /// Run tinycloudinit as an init without an environment would.
 fn run() -> (bool, String, Duration) {
     let start = Instant::now();
-    let output = Command::new(TINYCLOUDINIT).env_clear().output().unwrap();
-    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
-    print!("{text}");
-    (output.status.success(), text, start.elapsed())
+    let (status, text) = run_with(&[]);
+    (status == Some(0), text, start.elapsed())
 }
 
-fn check(case: &str) -> bool {
+fn run_with(arguments: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(TINYCLOUDINIT)
+        .args(arguments)
+        .env_clear()
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    print!("{text}");
+    (output.status.code(), text)
+}
+
+/// The host's HTTP server answers a connection, once the link is up.
+fn host_answers(port: u16) -> bool {
+    let host = std::net::SocketAddr::from(([10, 0, 2, 2], port));
+    (0..20).any(|_| {
+        std::thread::sleep(Duration::from_millis(500));
+        std::net::TcpStream::connect_timeout(&host, Duration::from_secs(1)).is_ok()
+    })
+}
+
+/// Whether /proc/net/route has this line; the addresses are as printed there.
+fn has_route(card: &str, to: &str, gateway: &str) -> bool {
+    read("/proc/net/route").lines().any(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        fields.len() > 3 && fields[..3] == [card, to, gateway]
+    })
+}
+
+/// As after a reboot: nothing in /run, and the first card without addresses.
+fn forget_network(card: &str) {
+    fs::remove_file("/run/tinycloudinit/network-config").unwrap();
+    let mut ifreq = [0u8; 40];
+    ifreq[..card.len()].copy_from_slice(card.as_bytes());
+    ifreq[16] = 2;
+    let fd = unsafe { socket(2, 2, 0) };
+    if unsafe { ioctl(fd, 0x8916, ifreq.as_mut_ptr()) } != 0 {
+        println!("forget {card}: {}", error());
+    }
+}
+
+fn check(case: &str, port: u16) -> bool {
     let mut passed = true;
     let mut expect = |what: &str, ok: bool| {
         println!("{} {what}", if ok { "ok  " } else { "FAIL" });
@@ -105,6 +148,31 @@ fn check(case: &str) -> bool {
     };
     for absent in ["/bin/sh", "/usr/sbin/useradd", "/usr/sbin/chpasswd"] {
         expect(&format!("no {absent}"), !fs::exists(absent).unwrap());
+    }
+    let http = case == "http";
+    let (card, address) = if http { ("eth1", "10.0.2.21") } else { ("lan0", "10.0.2.20") };
+    for _ in 0..50 {
+        if http || fs::read_to_string("/sys/class/block/sr0/size").is_ok_and(|s| s.trim() != "0") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (status, text) = run_with(&["--network"]);
+    if http {
+        expect("--network has nothing before the first seed", status == Some(3));
+    } else {
+        expect("--network takes the CD's configuration", status == Some(0));
+        expect("without an error", !text.contains("network-config:"));
+        expect("the host answers", host_answers(port));
+        expect("MTU", read("/sys/class/net/lan0/mtu").trim() == "1400");
+        expect(
+            "IPv6 address",
+            read("/proc/net/if_inet6").contains("fd000001000000000000000000000020"),
+        );
+        expect(
+            "resolv.conf",
+            read("/run/resolv.conf") == "search boot.example\nnameserver 10.0.2.53\n",
+        );
     }
     if case == "http" {
         std::thread::spawn(|| {
@@ -157,7 +225,45 @@ fn check(case: &str) -> bool {
     );
     expect("runcmd, with a PATH", read("/run/ran").contains("/usr/sbin"));
 
+    let trie = read("/proc/net/fib_trie");
+    expect("the seed's address", trie.contains(address));
+    expect("no earlier address", !trie.contains("10.0.2.15"));
+    expect("default route", has_route(card, "00000000", "0202000A"));
+    let sshd = read("/etc/ssh/sshd_config.d/50-cloud-init.conf");
+    let public = read("/etc/ssh/ssh_host_ed25519_key.pub");
+    expect(
+        "host key",
+        owned("/etc/ssh/ssh_host_ed25519_key") == Some((0, 0, 0o600))
+            && public.starts_with("ssh-ed25519 "),
+    );
+    let root_keys = read("/root/.ssh/authorized_keys");
+    if http {
+        expect("the cards swapped names", {
+            read("/sys/class/net/eth1/address").trim() == FIRST_CARD
+        });
+        expect("another route", has_route(card, "000200C0", "0902000A"));
+        expect("dhcp on the other card", read("/run/dhcp-called") == "-t 15 eth0");
+        expect(
+            "resolv.conf has both sources",
+            read("/etc/resolv.conf")
+                == "search boot.example\nnameserver 10.0.2.53\nnameserver 10.0.2.3\n",
+        );
+        expect("the host still answers", host_answers(port));
+        expect("the seed's host key", public == read("/expected-host-key"));
+        expect("ssh_pwauth", sshd == "PasswordAuthentication yes\n");
+        expect("disable_root", root_keys.starts_with("no-port-forwarding,"));
+    } else {
+        expect("ssh_pwauth", sshd == "PasswordAuthentication no\n");
+        expect("root's key has no options", root_keys.starts_with("ssh-ed25519 "));
+    }
+
     println!("-- the second boot");
+    forget_network(card);
+    expect("the address is gone", !read("/proc/net/fib_trie").contains(address));
+    let (status, _) = run_with(&["--network"]);
+    expect("--network has it again", status == Some(0));
+    expect("the address is back", read("/proc/net/fib_trie").contains(address));
+    expect("and the route", has_route(card, "00000000", "0202000A"));
     let (success, text, _) = run();
     expect(
         "the instance is known",
@@ -167,6 +273,10 @@ fn check(case: &str) -> bool {
         expect("without asking the server", !text.contains("datasource:"));
     }
     expect("the users are as before", read("/etc/passwd") == passwd);
+    expect(
+        "the host key is as before",
+        read("/etc/ssh/ssh_host_ed25519_key.pub") == public,
+    );
 
     println!("-- turned off");
     fs::write("/etc/tinycloudinit.disabled", "").unwrap();
@@ -180,6 +290,12 @@ fn check(case: &str) -> bool {
 }
 
 fn main() {
+    if std::env::args().next().is_some_and(|name| name.ends_with("dhcp")) {
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        fs::write("/run/dhcp-called", arguments.join(" ")).unwrap();
+        fs::write("/run/resolv.conf", "nameserver 10.0.2.3\n").unwrap();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("ran") {
         let path = std::env::var("PATH").unwrap_or_default();
         fs::write("/run/ran", path).unwrap();
@@ -203,7 +319,11 @@ fn main() {
         .split_whitespace()
         .find_map(|word| word.strip_prefix("case="))
         .unwrap_or("cd");
-    let passed = check(case);
+    let port = cmdline
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("port=")?.parse().ok())
+        .unwrap_or(0);
+    let passed = check(case, port);
     println!("BOOT-TEST-{} {case}", if passed { "PASSED" } else { "FAILED" });
     std::thread::sleep(Duration::from_millis(500));
     unsafe { reboot(POWER_OFF) };

@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// NoCloud `meta-data` file (YAML).
 #[derive(Debug, Default, Deserialize)]
@@ -23,6 +24,13 @@ pub struct CloudConfig {
     pub manage_etc_hosts: Option<bool>,
     pub users: Vec<UserEntry>,
     pub ssh_authorized_keys: Vec<String>,
+    /// Host keys: `<type>_private`, `<type>_public`, `<type>_certificate`.
+    pub ssh_keys: BTreeMap<String, String>,
+    pub ssh_deletekeys: Option<Switch>,
+    pub ssh_genkeytypes: Option<Vec<String>>,
+    pub ssh_pwauth: Option<Switch>,
+    pub disable_root: Option<Switch>,
+    pub disable_root_opts: Option<String>,
     pub write_files: Vec<WriteFile>,
     pub runcmd: Vec<Cmd>,
     pub final_message: Option<String>,
@@ -38,6 +46,31 @@ impl CloudConfig {
             // cloud-init also accepts "noblock"; we always resize inline.
             Some(ResizeVal::Mode(_)) => true,
         }
+    }
+}
+
+/// A YAML 1.1 boolean: `yes` and `no` are text to this parser.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Switch {
+    Bool(bool),
+    Text(String),
+}
+
+impl Switch {
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Switch::Bool(b) => Some(*b),
+            Switch::Text(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "on" => Some(true),
+                "false" | "no" | "off" => Some(false),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn is_unchanged(&self) -> bool {
+        matches!(self, Switch::Text(s) if s.trim().is_empty() || s.trim() == "unchanged")
     }
 }
 
@@ -93,6 +126,15 @@ pub enum ResizeVal {
 pub enum UserEntry {
     Name(String),
     Spec(UserSpec),
+}
+
+impl UserEntry {
+    pub fn name(&self) -> &str {
+        match self {
+            UserEntry::Name(name) => name,
+            UserEntry::Spec(spec) => &spec.name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

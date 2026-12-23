@@ -11,6 +11,7 @@ pub struct Seed {
     pub source: String,
     pub meta_data: String,
     pub user_data: Option<String>,
+    pub network_config: Option<String>,
     /// From the kernel command line; these win over `meta_data`.
     pub instance_id: Option<String>,
     pub local_hostname: Option<String>,
@@ -84,6 +85,37 @@ pub fn find(
     Ok(Some(with_overrides(seed)))
 }
 
+/// Whether the command line names a seed on a server.
+pub fn is_remote(ds: &CmdlineDs) -> bool {
+    let from = ds.seed_from.as_deref();
+    from.is_some_and(|from| !from.starts_with('/') && !from.starts_with("file://"))
+}
+
+/// A seed that is here without a network: a directory, or a device that is
+/// present now.
+pub fn find_local(state_dir: &str, cmdline: Option<&CmdlineDs>) -> Result<Option<Seed>, String> {
+    let named = cmdline.and_then(|ds| ds.seed_from.as_deref());
+    let mut seed = if let Some(from) = named {
+        read_seed_from(from, Duration::ZERO)?
+    } else {
+        let local = Path::new(state_dir).join("seed");
+        let found = if local.join("meta-data").exists() || local.join("user-data").exists() {
+            Some(read_seed_dir(&local)?)
+        } else {
+            nocloud_device(Duration::ZERO, &AtomicBool::new(false))?
+        };
+        match found {
+            Some(seed) => seed,
+            None => return Ok(None),
+        }
+    };
+    if let Some(ds) = cmdline {
+        seed.instance_id = ds.instance_id.clone();
+        seed.local_hostname = ds.local_hostname.clone();
+    }
+    Ok(Some(seed))
+}
+
 /// Read the seed that `s=` names.
 fn read_seed_from(from: &str, wait: Duration) -> Result<Seed, String> {
     if from.starts_with('/') {
@@ -119,6 +151,9 @@ fn fetch_seed(base: &str) -> Result<Option<Seed>, String> {
         match response.code {
             200 => Ok(Some(String::from_utf8_lossy(&response.body).into_owned())),
             404 | 410 => Ok(None),
+            // Servers of seeds from before this file was read may answer
+            // anything for a name that they do not know.
+            400..500 if name == "network-config" => Ok(None),
             code => Err(format!("{url}: HTTP status {code}")),
         }
     };
@@ -127,10 +162,12 @@ fn fetch_seed(base: &str) -> Result<Option<Seed>, String> {
     if meta_data.is_none() && user_data.is_none() {
         return Ok(None);
     }
+    let network_config = fetch("network-config")?;
     Ok(Some(Seed {
         source: base.to_string(),
         meta_data: meta_data.unwrap_or_default(),
         user_data,
+        network_config,
         ..Default::default()
     }))
 }
@@ -221,6 +258,7 @@ fn nocloud_device(_wait: Duration, _cancel: &AtomicBool) -> Result<Option<Seed>,
 fn read_seed_dir(dir: &Path) -> Result<Seed, String> {
     let meta_data = fs::read_to_string(dir.join("meta-data")).unwrap_or_default();
     let user_data = fs::read_to_string(dir.join("user-data")).ok();
+    let network_config = fs::read_to_string(dir.join("network-config")).ok();
     if meta_data.is_empty() && user_data.is_none() {
         return Err(format!(
             "seed directory {} has neither meta-data nor user-data",
@@ -231,6 +269,7 @@ fn read_seed_dir(dir: &Path) -> Result<Seed, String> {
         source: dir.display().to_string(),
         meta_data,
         user_data,
+        network_config,
         ..Default::default()
     })
 }
@@ -382,6 +421,7 @@ mod tests {
         let base = test_server(vec![
             ("/s/meta-data", vec![test_ok("instance-id: iid-server\n")]),
             ("/s/user-data", vec![test_ok("#cloud-config\n")]),
+            ("/s/network-config", vec![test_ok("version: 2\n")]),
         ]);
         let ds = ds(&format!("{base}/s"));
         let seed = find(None, &no_state(), DsMode::Auto, Some(&ds))
@@ -389,6 +429,7 @@ mod tests {
             .unwrap();
         assert_eq!(seed.meta_data, "instance-id: iid-server\n");
         assert_eq!(seed.user_data.as_deref(), Some("#cloud-config\n"));
+        assert_eq!(seed.network_config.as_deref(), Some("version: 2\n"));
         assert_eq!(seed.instance_id.as_deref(), Some("iid-cmdline"));
     }
 
