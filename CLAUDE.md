@@ -68,6 +68,7 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] `ssh_keys`, `ssh_pwauth`, `disable_root` and generated host keys (`src/sshd.rs`), in OpenSSH's places (stormshell-admin#61 reads them there)
   - [x] #4: `Cargo.lock` with ed25519-dalek and sha2, made by the build of c7ce412
   - [x] boot test of both
-  - [ ] release, then the proof on Lite
+  - [x] release v1.2.0
+  - [ ] the proof on Lite, once it carries v1.2.0 (stormcos-lite#39)
 - [x] v1.1.0: growpart + resize_rootfs — native GPT/MBR partition grow (no cloud-utils/sgdisk), BLKPG kernel notify, resize2fs/xfs_growfs/btrfs; on by default for "/" like cloud-init; `--grow` standalone CLI; sfdisk-verified integration tests
 - [ ] Ideas / not planned: package module
