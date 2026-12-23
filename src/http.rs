@@ -323,8 +323,7 @@ mod tests {
 
     #[test]
     fn parse_content_length_response() {
-        let raw =
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
         let r = parse_response(raw).unwrap();
         assert_eq!((r.code, r.body.as_slice()), (200, b"hello".as_slice()));
         assert!(complete(raw));

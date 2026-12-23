@@ -158,7 +158,10 @@ fn search(state_dir: &str, mode: DsMode) -> Result<Option<Seed>, String> {
     }
     match mode {
         DsMode::NoCloud => nocloud_device(Duration::from_secs(10), &AtomicBool::new(false)),
-        DsMode::Ec2 => Ok(crate::ec2::fetch(Duration::from_secs(30), &AtomicBool::new(false))),
+        DsMode::Ec2 => Ok(crate::ec2::fetch(
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )),
         DsMode::Auto => {
             // Fast path: a cidata device already present needs no threads.
             if let Some(seed) = nocloud_device(Duration::ZERO, &AtomicBool::new(false))? {
@@ -236,10 +239,10 @@ fn read_seed_dir(dir: &Path) -> Result<Seed, String> {
 mod linux {
     use super::{read_seed_dir, Seed};
     use std::ffi::CString;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     const MNT: &str = "/run/tinycloudinit/mnt";
@@ -275,7 +278,11 @@ mod linux {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy().to_string();
-            if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") || name.starts_with("dm-") {
+            if name.starts_with("loop")
+                || name.starts_with("ram")
+                || name.starts_with("zram")
+                || name.starts_with("dm-")
+            {
                 continue;
             }
             let size = fs::read_to_string(entry.path().join("size")).unwrap_or_default();
@@ -360,8 +367,14 @@ mod tests {
     fn seed_urls() {
         assert_eq!(seed_url("http://h/a/", "user-data"), "http://h/a/user-data");
         assert_eq!(seed_url("http://h/a", "user-data"), "http://h/a/user-data");
-        assert_eq!(seed_url("http://h/?f=", "user-data"), "http://h/?f=user-data");
-        assert_eq!(seed_url("http://h/%s.txt", "meta-data"), "http://h/meta-data.txt");
+        assert_eq!(
+            seed_url("http://h/?f=", "user-data"),
+            "http://h/?f=user-data"
+        );
+        assert_eq!(
+            seed_url("http://h/%s.txt", "meta-data"),
+            "http://h/meta-data.txt"
+        );
     }
 
     #[test]

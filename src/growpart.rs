@@ -143,7 +143,9 @@ fn grow_gpt(
     let old_end = ru64(&entries, off + 40);
     for i in 0..num_entries as usize {
         let o = i * esize;
-        if i != idx && !entries[o..o + 16].iter().all(|b| *b == 0) && ru64(&entries, o + 32) > old_end
+        if i != idx
+            && !entries[o..o + 16].iter().all(|b| *b == 0)
+            && ru64(&entries, o + 32) > old_end
         {
             return Err(format!(
                 "partition {partnum} is not the last partition; not growing"
@@ -222,7 +224,9 @@ fn grow_mbr(
         return Err(format!("partition {partnum} is empty"));
     }
     if ptype == 0x05 || ptype == 0x0f {
-        return Err(format!("partition {partnum} is an extended partition; not growing"));
+        return Err(format!(
+            "partition {partnum} is an extended partition; not growing"
+        ));
     }
     let start = ru32(lba0, off + 8) as u64;
     let size = ru32(lba0, off + 12) as u64;
@@ -253,7 +257,8 @@ fn grow_mbr(
         return Ok(Some(report));
     }
     wu32(lba0, off + 12, new_size as u32);
-    f.write_all_at(lba0, 0).map_err(|e| format!("write MBR: {e}"))?;
+    f.write_all_at(lba0, 0)
+        .map_err(|e| format!("write MBR: {e}"))?;
     f.sync_all().map_err(|e| format!("sync: {e}"))?;
     Ok(Some(report))
 }
@@ -337,7 +342,10 @@ fn grow_target(target: &str, resize_fs: bool, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     grow_partition(disk_path, partnum, true)?;
-    println!("tinycloudinit: grew {partdev} by {gain_mib} MiB (end {} -> {})", report.old_end, report.new_end);
+    println!(
+        "tinycloudinit: grew {partdev} by {gain_mib} MiB (end {} -> {})",
+        report.old_end, report.new_end
+    );
     if let Err(e) = kernel_resize(&disk, &report) {
         eprintln!("tinycloudinit: growpart {target}: kernel not updated ({e}); a reboot may be needed before the filesystem can grow");
     }
@@ -613,9 +621,16 @@ mod tests {
         let r = grow_partition(&img, 1, true).unwrap().unwrap();
         let total = (128 << 20) / 512u64;
         assert_eq!(r.new_end, total - 34);
-        assert!(grow_partition(&img, 1, true).unwrap().is_none(), "idempotent");
+        assert!(
+            grow_partition(&img, 1, true).unwrap().is_none(),
+            "idempotent"
+        );
 
-        let verify = Command::new("sfdisk").arg("--verify").arg(&img).output().unwrap();
+        let verify = Command::new("sfdisk")
+            .arg("--verify")
+            .arg(&img)
+            .output()
+            .unwrap();
         assert!(
             verify.status.success(),
             "sfdisk --verify failed: {}{}",

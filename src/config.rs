@@ -6,7 +6,11 @@ use serde::Deserialize;
 pub struct MetaData {
     #[serde(rename = "instance-id", alias = "instance_id")]
     pub instance_id: Option<String>,
-    #[serde(rename = "local-hostname", alias = "local_hostname", alias = "hostname")]
+    #[serde(
+        rename = "local-hostname",
+        alias = "local_hostname",
+        alias = "hostname"
+    )]
     pub local_hostname: Option<String>,
 }
 
@@ -200,7 +204,8 @@ mod tests {
 
     #[test]
     fn parse_meta_data() {
-        let m: MetaData = serde_yaml::from_str("instance-id: iid-01\nlocal-hostname: node1\n").unwrap();
+        let m: MetaData =
+            serde_yaml::from_str("instance-id: iid-01\nlocal-hostname: node1\n").unwrap();
         assert_eq!(m.instance_id.as_deref(), Some("iid-01"));
         assert_eq!(m.local_hostname.as_deref(), Some("node1"));
     }
@@ -255,9 +260,15 @@ final_message: done
             _ => panic!("expected spec entry"),
         }
         assert_eq!(c.write_files.len(), 2);
-        assert_eq!(parse_mode(c.write_files[0].permissions.as_ref()).unwrap(), 0o600);
+        assert_eq!(
+            parse_mode(c.write_files[0].permissions.as_ref()).unwrap(),
+            0o600
+        );
         // bare 0644 is YAML octal
-        assert_eq!(parse_mode(c.write_files[1].permissions.as_ref()).unwrap(), 0o644);
+        assert_eq!(
+            parse_mode(c.write_files[1].permissions.as_ref()).unwrap(),
+            0o644
+        );
         assert!(c.write_files[1].append);
         assert_eq!(c.runcmd.len(), 2);
         assert!(matches!(c.runcmd[0], Cmd::Shell(_)));
@@ -280,10 +291,9 @@ final_message: done
 
     #[test]
     fn parse_growpart_forms() {
-        let c: CloudConfig = serde_yaml::from_str(
-            "growpart:\n  mode: off\n  devices: [/]\nresize_rootfs: false\n",
-        )
-        .unwrap();
+        let c: CloudConfig =
+            serde_yaml::from_str("growpart:\n  mode: off\n  devices: [/]\nresize_rootfs: false\n")
+                .unwrap();
         match c.growpart.as_ref().unwrap() {
             GrowpartVal::Cfg(g) => {
                 assert!(g.is_off());
@@ -305,7 +315,10 @@ final_message: done
     #[test]
     fn parse_mode_variants() {
         assert_eq!(parse_mode(None).unwrap(), 0o644);
-        assert_eq!(parse_mode(Some(&PermVal::Str("0o755".into()))).unwrap(), 0o755);
+        assert_eq!(
+            parse_mode(Some(&PermVal::Str("0o755".into()))).unwrap(),
+            0o755
+        );
         assert!(parse_mode(Some(&PermVal::Str("9z".into()))).is_err());
     }
 }

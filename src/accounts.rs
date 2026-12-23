@@ -102,7 +102,11 @@ impl Accounts {
             Some(shell) => shell.clone(),
             None => self
                 .setting("etc/default/useradd", "SHELL")
-                .or_else(|| find(&passwd, "root").and_then(|l| field(l, 6)).map(Into::into))
+                .or_else(|| {
+                    find(&passwd, "root")
+                        .and_then(|l| field(l, 6))
+                        .map(Into::into)
+                })
                 .filter(|shell| !shell.is_empty())
                 .unwrap_or_else(|| "/bin/sh".into()),
         };
@@ -113,9 +117,15 @@ impl Accounts {
                 format!("{}/{name}", base.as_deref().unwrap_or("/home"))
             }
         };
-        for (what, value) in [("gecos", &user.gecos), ("shell", &shell), ("homedir", &home)] {
+        for (what, value) in [
+            ("gecos", &user.gecos),
+            ("shell", &shell),
+            ("homedir", &home),
+        ] {
             if value.contains([':', '\n', '\r', '\0']) {
-                return Err(format!("user '{name}': {what} has a character it cannot have"));
+                return Err(format!(
+                    "user '{name}': {what} has a character it cannot have"
+                ));
             }
         }
         if !home.starts_with('/') {
@@ -284,7 +294,10 @@ impl Accounts {
             .setting("etc/login.defs", "HOME_MODE")
             .and_then(|mode| u32::from_str_radix(&mode, 8).ok())
             .unwrap_or(0o700);
-        DirBuilder::new().mode(0o700).create(&path).map_err(failed)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(failed)?;
         let skel = self.path("etc/skel");
         if skel.is_dir() {
             self.copy_tree(&skel, &path, uid, gid).map_err(failed)?;
@@ -379,7 +392,10 @@ impl Accounts {
                 // No locks here (a small kernel, a network root). At boot no one
                 // else edits these files, and a boot without its keys is worse.
                 _ => {
-                    println!("tinycloudinit: {} cannot be locked: {error}", path.display());
+                    println!(
+                        "tinycloudinit: {} cannot be locked: {error}",
+                        path.display()
+                    );
                     return Ok(file);
                 }
             }

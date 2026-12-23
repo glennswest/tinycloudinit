@@ -57,7 +57,12 @@ fn apply_cloud_config(cfg: &CloudConfig, meta: &MetaData, ctx: &Ctx) -> Result<(
 
 // ---- hostname ----------------------------------------------------------
 
-fn apply_hostname(hostname: Option<&str>, fqdn: Option<&str>, meta: &MetaData, ctx: &Ctx) -> Result<()> {
+fn apply_hostname(
+    hostname: Option<&str>,
+    fqdn: Option<&str>,
+    meta: &MetaData,
+    ctx: &Ctx,
+) -> Result<()> {
     let short_from_fqdn = fqdn.map(|f| f.split('.').next().unwrap_or(f));
     let chosen = hostname
         .or(short_from_fqdn)
@@ -71,7 +76,8 @@ fn apply_hostname(hostname: Option<&str>, fqdn: Option<&str>, meta: &MetaData, c
         println!("DRY: would set hostname to '{name}'");
         return Ok(());
     }
-    fs::write("/etc/hostname", format!("{name}\n")).map_err(|e| format!("write /etc/hostname: {e}"))?;
+    fs::write("/etc/hostname", format!("{name}\n"))
+        .map_err(|e| format!("write /etc/hostname: {e}"))?;
     sethostname(name).map_err(|e| format!("sethostname({name}): {e}"))?;
     println!("tinycloudinit: hostname set to '{name}'");
     Ok(())
@@ -81,7 +87,10 @@ fn write_etc_hosts(cfg: &CloudConfig, meta: &MetaData, ctx: &Ctx) -> Result<()> 
     let short = cfg
         .hostname
         .as_deref()
-        .or(cfg.fqdn.as_deref().map(|f| f.split('.').next().unwrap_or(f)))
+        .or(cfg
+            .fqdn
+            .as_deref()
+            .map(|f| f.split('.').next().unwrap_or(f)))
         .or(meta.local_hostname.as_deref())
         .unwrap_or("localhost");
     let fqdn = cfg.fqdn.as_deref().unwrap_or(short);
@@ -299,7 +308,12 @@ fn write_file(f: &WriteFile, ctx: &Ctx) -> Result<()> {
     let data = decode_content(&f.content, f.encoding.as_deref())?;
     let mode = parse_mode(f.permissions.as_ref())?;
     if ctx.dry_run {
-        println!("DRY: would write {} ({} bytes, mode {:o})", f.path, data.len(), mode);
+        println!(
+            "DRY: would write {} ({} bytes, mode {:o})",
+            f.path,
+            data.len(),
+            mode
+        );
         return Ok(());
     }
     let path = Path::new(&f.path);
@@ -313,7 +327,8 @@ fn write_file(f: &WriteFile, ctx: &Ctx) -> Result<()> {
             .append(true)
             .open(path)
             .map_err(|e| format!("open {}: {e}", f.path))?;
-        fh.write_all(&data).map_err(|e| format!("append {}: {e}", f.path))?;
+        fh.write_all(&data)
+            .map_err(|e| format!("append {}: {e}", f.path))?;
     } else {
         fs::write(path, &data).map_err(|e| format!("write {}: {e}", f.path))?;
     }
@@ -329,7 +344,9 @@ fn write_file(f: &WriteFile, ctx: &Ctx) -> Result<()> {
         let gid = if group.is_empty() {
             account.gid
         } else {
-            accounts.group_id(group).ok_or_else(|| format!("write_files group '{group}' not found"))?
+            accounts
+                .group_id(group)
+                .ok_or_else(|| format!("write_files group '{group}' not found"))?
         };
         std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {}: {e}", f.path))?;

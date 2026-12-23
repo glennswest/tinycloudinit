@@ -54,8 +54,8 @@ mod tests {
 
     #[test]
     fn seed_url_and_overrides() {
-        let ds =
-            parse("ro ds=nocloud;s=http://10.0.0.1:8080/seed/?a=b;h=node1;i=iid-7 quiet\n").unwrap();
+        let ds = parse("ro ds=nocloud;s=http://10.0.0.1:8080/seed/?a=b;h=node1;i=iid-7 quiet\n")
+            .unwrap();
         assert_eq!(
             ds.seed_from.as_deref(),
             Some("http://10.0.0.1:8080/seed/?a=b")
