@@ -1,0 +1,9 @@
+# tinycloudinit snapshots
+
+One row per stormkernel epic snapshot (stormcentral#2035): this repository's code at its default branch, its agent hours and lines per hour, and its session's work since the snapshot before. Each snapshot's PDF is in glennswest/stormkernel's docs/reports/.
+
+| Snapshot | Day | Rust code | Test functions | Agent hours | Lines per hour | Window (since the last snapshot) |
+|---|---|---|---|---|---|---|
+| [2026-12-24](https://github.com/glennswest/stormkernel/blob/HEAD/docs/reports/stormkernel-size-report-2026-12-24.pdf) | Thursday | 7,426 | 69 | 8.6 | 863 | 21 commits, +6394 net / 6,932 added lines in 6.4 h (999 net, 1,083 added per hour); claude claude-opus-5-6 medium |
+
+Copyright © 2026-2027 Glenn S West - All Rights Reserved
