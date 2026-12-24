@@ -74,9 +74,9 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] boot test of both
   - [x] release v1.2.0
   - [ ] the proof on Lite, once it carries v1.2.0 (stormcos-lite#39)
-- [ ] #6, next minor release: `network-config` under systemd
-  - [ ] files for NetworkManager and systemd-networkd (`src/network/managers.rs`), `tinycloudinit-network.service`
-  - [ ] boot test of a Fedora root with each manager, CD and HTTP seed (`test/boot/systemd.sh`)
+- [x] #6, for the next minor release: `network-config` under systemd
+  - [x] files for NetworkManager and systemd-networkd (`src/network/managers.rs`), `tinycloudinit-network.service`
+  - [x] boot test of a Fedora root with each manager, CD and HTTP seed (`test/boot/systemd.sh`)
 - [x] #5, for the next minor release:
   - [x] bonds, bridges and VLANs (`src/links.rs`, `src/netlink.rs`)
   - [x] DHCPv6 client that renews (`src/dhcpv6.rs`)
