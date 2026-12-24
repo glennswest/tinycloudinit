@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 2026-12-23
+- **feat:** `network-config` under systemd: written as files of NetworkManager or systemd-networkd, by the new unit `tinycloudinit-network.service` before the manager starts, or handed to the running manager when the seed comes from a server (#6). Images have to install and enable the new unit.
 - **feat:** `network-config`: bonds, bridges and VLANs, made over rtnetlink with the settings of netplan and of version 1 (#5).
 - **feat:** `network-config`: DHCPv6, with a client of its own that stays to renew the lease, and stateless DHCPv6 (#5).
 

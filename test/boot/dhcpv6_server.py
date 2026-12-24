@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The far end of the wire of the boot test's third card: a DHCPv6 server.
+"""The far end of the wire of the boot test's third card: a DHCPv6 server, and a
+router that says so in VLAN 5.
 
 QEMU passes the card's Ethernet frames as UDP datagrams. This answers DHCPv6
 in the VLAN that a question came in, and prints what it was asked. A lease is
@@ -35,6 +36,15 @@ def checksum(data):
     return (~total & 0xFFFF) or 0xFFFF
 
 
+def advertisement(client, vlan):
+    """The router's answer: addresses (VLAN 5) and name servers are DHCPv6's."""
+    flags = 0xC0 if vlan == 5 else 0x40
+    body = struct.pack("!BBHBBHII", 134, 0, 0, 64, flags, 1800, 0, 0)
+    pseudo = SERVER_IP + client + struct.pack("!II", len(body), 58)
+    body = body[:2] + struct.pack("!H", checksum(pseudo + body)) + body[4:]
+    return struct.pack("!IHBB", 6 << 28, len(body), 58, 255) + SERVER_IP + client + body
+
+
 def answer(message):
     kind, transaction, asked = message[0], message[1:4], options(message[4:])
     out = option(1, asked[1]) + option(2, b"\0\3\0\1" + SERVER_MAC)
@@ -56,7 +66,14 @@ while True:
     if kind == b"\x81\0":
         tag, kind, packet = frame[12:16], frame[16:18], frame[18:]
         vlan = struct.unpack("!H", tag[2:])[0] & 0xFFF
-    if kind != b"\x86\xdd" or packet[6] != 17:
+    if kind != b"\x86\xdd":
+        continue
+    client = packet[8:24]
+    head = frame[6:12] + SERVER_MAC + tag + b"\x86\xdd"
+    if packet[6] == 58 and packet[40] == 133 and any(client):
+        wire.sendto(head + advertisement(client, vlan), qemu)
+        continue
+    if packet[6] != 17:
         continue
     source, target, length = struct.unpack("!HHH", packet[40:46])
     if (source, target) != (546, 547):
@@ -64,9 +81,8 @@ while True:
     message = packet[48 : 40 + length]
     print(NAMES.get(message[0], message[0]), f"vlan={vlan}", flush=True)
     body = answer(message)
-    client = packet[8:24]
     pseudo = SERVER_IP + client + struct.pack("!II", 8 + len(body), 17)
     udp = struct.pack("!HHH", 547, 546, 8 + len(body))
     udp += struct.pack("!H", checksum(pseudo + udp + b"\0\0" + body)) + body
     ip = struct.pack("!IHBB", 6 << 28, len(udp), 17, 64) + SERVER_IP + client
-    wire.sendto(frame[6:12] + SERVER_MAC + tag + b"\x86\xdd" + ip + udp, qemu)
+    wire.sendto(head + ip + udp, qemu)

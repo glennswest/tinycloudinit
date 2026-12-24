@@ -1,0 +1,26 @@
+# The CD's network-config in every boot test.
+network:
+  version: 2
+  ethernets:
+    first:
+      match: {macaddress: "52:54:00:00:00:01"}
+      set-name: lan0
+      mtu: 1400
+      addresses: [10.0.2.20/24, "fd00:1::20/64"]
+      gateway4: 10.0.2.2
+      nameservers: {addresses: [10.0.2.53], search: [boot.example]}
+    third:
+      match: {macaddress: "52:54:00:00:00:03"}
+      set-name: port0
+  vlans:
+    br0.5: {id: 5, link: br0, dhcp6: true}
+  bridges:
+    br0:
+      interfaces: [bond0]
+      addresses: [10.77.0.1/24]
+      parameters: {stp: false, forward-delay: 0, path-cost: {bond0: 50}}
+  bonds:
+    # The kernel's driver makes a bond of this name when it is loaded.
+    bond0:
+      interfaces: [third]
+      parameters: {mode: active-backup, mii-monitor-interval: 100, primary: third}

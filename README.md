@@ -88,12 +88,31 @@ ethernets:
 | Which card | by name (`*` and `?` in version 2), MAC address, driver; renamed with `set-name`, or with a version 1 `mac_address` |
 | Settings | IPv4 and IPv6 addresses, gateways, routes with `metric` and `on-link`, `mtu`, `macaddress`, name servers and search domains |
 | Made here | bonds, bridges and VLANs, also on each other, with netplan's `parameters` or version 1's `params`. A version 2 bridge has STP on unless `stp: false`, as with netplan |
-| DHCPv6 | an address and name servers, by a client of its own; version 1's `ipv6_dhcpv6-stateless` takes just the name servers |
-| DHCP | IPv4, by running `dhcp -t 15 CARD` (stormshell's client), unless `/run/dhcp/CARD.lease` is there |
+| DHCPv6 | an address and name servers, without systemd by a client of its own; version 1's `ipv6_dhcpv6-stateless` takes just the name servers |
+| DHCP | IPv4, without systemd by running `dhcp -t 15 CARD` (stormshell's client), unless `/run/dhcp/CARD.lease` is there |
 | Off | `config: disabled` |
 
-- It is applied by the program itself, over rtnetlink, **only where systemd is
-  not running**. Under systemd it is left to the network manager.
+**Under systemd** it is written for the network manager that is enabled, as
+cloud-init does:
+
+| | |
+|---|---|
+| NetworkManager | `/etc/NetworkManager/system-connections/cloud-init-ID.nmconnection` |
+| systemd-networkd, if NetworkManager is not enabled | `/etc/systemd/network/10-cloud-init-ID.network` and `.netdev` |
+| both | `/etc/systemd/network/10-cloud-init-ID.link`, for a card that gets a name by its MAC address |
+
+- `tinycloudinit-network.service` writes them before the manager starts, from a
+  seed on this machine. For a seed from a server they are written once it is
+  there, and the manager is told to take them; new names of cards then wait for
+  the next boot.
+- They are written once for a configuration: what you change in them stays until
+  the seed's `network-config` changes. A new instance without one removes them.
+- DHCP, DHCPv6 and `resolv.conf` are the manager's. With NetworkManager, DHCPv6
+  needs a router that announces it.
+- `--dry-run` prints the files.
+
+**Without systemd** the program applies it itself, over rtnetlink:
+
 - It is kept in `/var/lib/tinycloudinit/network-config` and applied at each boot.
   `--network` does that before there is a network; see
   [docs/no-systemd.md](docs/no-systemd.md).
@@ -151,13 +170,12 @@ v0.3.0):
 | Boot time (EC2 IMDS) | 15 ms after network-online | similar staging plus per-module overhead |
 | Datasources | NoCloud, EC2 IMDS | ~40 (all major clouds) |
 | user-data | `#cloud-config` subset, `#!` scripts | full: MIME multi-part, jinja templates, vendor-data, … |
-| Modules | hostname, hosts, users/sudo/ssh, network config (without systemd), write_files, runcmd, growpart | 50+ (packages, disk setup, …) |
+| Modules | hostname, hosts, users/sudo/ssh, network config, write_files, runcmd, growpart | 50+ (packages, disk setup, …) |
 
 Timings above are from `systemd-analyze blame` and repeated runs of the
 binary; cloud-init's numbers exclude its one-time package-install module.
 
-Use real cloud-init when you need its datasource breadth, network
-configuration under systemd, disk setup, or package installation. Use
+Use real cloud-init when you need its datasource breadth, disk setup, or package installation. Use
 tinycloudinit when the image is small, boots on NoCloud or EC2, and the goal
 is an interpreter-free image that is ready milliseconds after the disks and
 network are up.
@@ -198,8 +216,8 @@ VM.
 
 ```bash
 install -m 0755 tinycloudinit /usr/local/sbin/tinycloudinit
-install -m 0644 systemd/tinycloudinit.service /etc/systemd/system/
-systemctl enable tinycloudinit.service
+install -m 0644 systemd/*.service /etc/systemd/system/
+systemctl enable tinycloudinit.service tinycloudinit-network.service
 ```
 
 To disable without uninstalling: `touch /etc/tinycloudinit.disabled`. The

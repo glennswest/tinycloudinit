@@ -40,7 +40,7 @@ for arch in x86_64 aarch64; do
   name=tinycloudinit-v$version-$arch-linux-musl
   stage=$(mktemp -d)
   install -m 755 "$binary" "$stage/tinycloudinit"
-  install -m 644 systemd/tinycloudinit.service README.md LICENSE docs/no-systemd.md "$stage/"
+  install -m 644 systemd/tinycloudinit.service systemd/tinycloudinit-network.service README.md LICENSE docs/no-systemd.md "$stage/"
   tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
     -cf - . | gzip -n -9 >"$out/$name.tar.gz"
   rm -r "$stage"

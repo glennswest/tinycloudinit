@@ -1,6 +1,6 @@
 [Unit]
 Description=Tiny cloud-init (NoCloud / EC2 IMDS datasource)
-After=local-fs.target systemd-udevd.service network-online.target
+After=local-fs.target systemd-udevd.service tinycloudinit-network.service network-online.target
 Wants=local-fs.target network-online.target
 Before=sshd.service systemd-user-sessions.service
 ConditionPathExists=!/etc/tinycloudinit.disabled

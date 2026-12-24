@@ -18,6 +18,8 @@ retired. A plain `sc-build` runs `deploy/check.sh`:
    with a fixed order, owner and time into `tmp/out/`, with `SHA256SUMS`.
 3. `test/boot/run.sh`: boots the x86_64 binary in QEMU on a root with no
    systemd, shadow-utils or shell (docs/no-systemd.md).
+4. `test/boot/systemd.sh`: boots it on a Fedora root with NetworkManager and with
+   systemd-networkd.
 
 **A dependency change and its `Cargo.lock` go to main in one push** (#4): a stale
 lock blocks every locked build. The sessions' machine has no cargo, so push the
@@ -38,14 +40,15 @@ Release process:
 - `src/ec2.rs` — EC2 IMDS datasource (IMDSv2 + v1 fallback).
 - `src/accounts.rs` — passwd/shadow/group/gshadow: lookups, and useradd/chpasswd in Rust.
 - `src/network.rs` — `network-config` v1/v2: parsing, keeping, applying. `src/netlink.rs` — rtnetlink and interface ioctls.
+- `src/network/managers.rs` — the same configuration as files of NetworkManager or systemd-networkd, under systemd.
 - `src/links.rs` — bond, bridge and VLAN settings as netlink attributes. `src/dhcpv6.rs` — DHCPv6 client, a process per card.
 - `src/sshd.rs` — host keys and sshd settings in `/etc/ssh`.
 - `src/growpart.rs` — partition and filesystem grow.
 - `src/config.rs` — serde structs for meta-data and cloud-config; parsing helpers + tests.
 - `src/apply.rs` — modules: hostname, /etc/hosts, users, sudoers, ssh keys, write_files, runcmd, user scripts.
-- `systemd/tinycloudinit.service` — oneshot, before sshd.
+- `systemd/tinycloudinit.service` — oneshot, before sshd. `systemd/tinycloudinit-network.service` — `--network`, before the network managers.
 
-- `test/boot/` — QEMU boot test: `run.sh` and its PID 1, `init.rs`.
+- `test/boot/` — QEMU boot tests: `run.sh` and its PID 1, `init.rs`, without systemd; `systemd.sh` and `check-systemd.sh`, a Fedora root from its mirrors with each network manager. `lib.sh`, `dhcpv6_server.py` and `network-v2.yaml` are for both.
 
 External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
 (used when present, else `accounts.rs`), `/bin/sh` for `runcmd` strings,
@@ -71,6 +74,9 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] boot test of both
   - [x] release v1.2.0
   - [ ] the proof on Lite, once it carries v1.2.0 (stormcos-lite#39)
+- [ ] #6, next minor release: `network-config` under systemd
+  - [ ] files for NetworkManager and systemd-networkd (`src/network/managers.rs`), `tinycloudinit-network.service`
+  - [ ] boot test of a Fedora root with each manager, CD and HTTP seed (`test/boot/systemd.sh`)
 - [x] #5, for the next minor release:
   - [x] bonds, bridges and VLANs (`src/links.rs`, `src/netlink.rs`)
   - [x] DHCPv6 client that renews (`src/dhcpv6.rs`)

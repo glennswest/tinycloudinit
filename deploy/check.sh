@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What a plain `sc-build` runs: the source checks, the release binaries, and a
-# boot of the x86_64 one on a system without systemd, shadow-utils or a shell.
+# boots of the x86_64 one: without systemd, shadow-utils or a shell, and on Fedora.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,3 +10,4 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 deploy/build.sh
 test/boot/run.sh tmp/out/bin/x86_64/tinycloudinit
+test/boot/systemd.sh tmp/out/bin/x86_64/tinycloudinit

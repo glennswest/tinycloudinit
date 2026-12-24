@@ -2,8 +2,8 @@
 //! systems without a network manager. The configuration is kept in the state
 //! directory and applied once at each boot.
 //!
-//! Under systemd it is left alone: NetworkManager or systemd-networkd own the
-//! interfaces there.
+//! Under systemd it is written for NetworkManager or systemd-networkd, which own
+//! the interfaces there: `managers.rs`.
 
 use crate::links::Link;
 use serde_yaml::Value;
@@ -22,6 +22,9 @@ pub struct Route {
     pub on_link: bool,
 }
 
+#[cfg(target_os = "linux")]
+mod managers;
+
 type Result<T> = std::result::Result<T, String>;
 
 /// The configuration in effect since this boot.
@@ -30,7 +33,7 @@ const APPLIED: &str = "/run/tinycloudinit/network-config";
 #[derive(Debug, Default, PartialEq)]
 pub struct Config {
     interfaces: Vec<Interface>,
-    /// Routes that name no interface (version 1).
+    /// Routes and name servers that name no interface (version 1).
     routes: Vec<Route>,
     dns: Dns,
     /// What the configuration asks for and this program does not do.
@@ -41,6 +44,33 @@ pub struct Config {
 pub struct Dns {
     servers: Vec<IpAddr>,
     search: Vec<String>,
+}
+
+impl Dns {
+    fn add(&mut self, other: &Dns) {
+        for server in &other.servers {
+            if !self.servers.contains(server) {
+                self.servers.push(*server);
+            }
+        }
+        for domain in &other.search {
+            if !self.search.contains(domain) {
+                self.search.push(domain.clone());
+            }
+        }
+    }
+}
+
+impl Config {
+    /// The name servers of every interface, for the one `resolv.conf`.
+    fn all_dns(&self) -> Dns {
+        let mut all = Dns::default();
+        for interface in &self.interfaces {
+            all.add(&interface.dns);
+        }
+        all.add(&self.dns);
+        all
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -63,6 +93,7 @@ struct Interface {
     dhcp6_dns: bool,
     addresses: Vec<(IpAddr, u8)>,
     routes: Vec<Route>,
+    dns: Dns,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +121,7 @@ impl Interface {
             dhcp6_dns: true,
             addresses: Vec::new(),
             routes: Vec::new(),
+            dns: Dns::default(),
         }
     }
 
@@ -334,7 +366,7 @@ fn version_1(root: &Value) -> Result<Config> {
                 interface.routes.push(version_1_route(route)?);
             }
             add_dns(
-                &mut config.dns,
+                &mut interface.dns,
                 subnet.get("dns_nameservers"),
                 subnet.get("dns_search"),
             )?;
@@ -419,7 +451,7 @@ fn version_2(root: &Value) -> Result<Config> {
             interface.routes.push(route);
         }
         if let Some(dns) = item.get("nameservers") {
-            add_dns(&mut config.dns, dns.get("addresses"), dns.get("search"))?;
+            add_dns(&mut interface.dns, dns.get("addresses"), dns.get("search"))?;
         }
         config.interfaces.push(interface);
     }
@@ -439,6 +471,12 @@ fn add_dns(dns: &mut Dns, servers: Option<&Value>, search: Option<&Value>) -> Re
         }
     }
     Ok(())
+}
+
+/// Whether an interface name is a pattern.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn glob_characters(name: &str) -> bool {
+    name.contains(['*', '?', '['])
 }
 
 /// `*` is any text, `?` any character.
@@ -513,6 +551,8 @@ pub fn from_seed(text: Option<&str>, same_instance: bool, state_dir: &Path, dry_
         }
         if !dry_run {
             std::fs::remove_file(kept(state_dir)).ok();
+            #[cfg(target_os = "linux")]
+            managers::withdraw(state_dir);
         }
         return false;
     };
@@ -528,13 +568,13 @@ pub fn from_seed(text: Option<&str>, same_instance: bool, state_dir: &Path, dry_
             eprintln!("tinycloudinit: network-config is not kept for the next boot: {e}");
         }
     }
-    in_effect(text, dry_run)
+    in_effect(text, state_dir, dry_run)
 }
 
 /// Apply the configuration that an earlier boot kept.
 pub fn from_state(state_dir: &Path, dry_run: bool) -> bool {
     match std::fs::read_to_string(kept(state_dir)) {
-        Ok(text) => in_effect(&text, dry_run),
+        Ok(text) => in_effect(&text, state_dir, dry_run),
         Err(_) => false,
     }
 }
@@ -551,11 +591,13 @@ fn private_write(path: &Path, text: &str) -> std::io::Result<()> {
         .write_all(text.as_bytes())
 }
 
-fn in_effect(text: &str, dry_run: bool) -> bool {
-    if Path::new("/run/systemd/system").is_dir() && !dry_run {
-        println!("tinycloudinit: network-config is left to the network manager of this system");
-        return false;
+fn in_effect(text: &str, state_dir: &Path, dry_run: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if Path::new("/run/systemd/system").is_dir() {
+        return managers::hand_over(text, state_dir, dry_run);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = state_dir;
     if !dry_run && std::fs::read_to_string(APPLIED).is_ok_and(|applied| applied == text) {
         return true;
     }
@@ -616,7 +658,7 @@ mod linux {
     const LINK_WAIT: Duration = Duration::from_secs(35);
     const DHCP6_WAIT: Duration = Duration::from_secs(15);
 
-    fn fail(what: &str, error: impl std::fmt::Display) {
+    pub fn fail(what: &str, error: impl std::fmt::Display) {
         eprintln!("tinycloudinit: network-config: {what}: {error}");
     }
 
@@ -671,7 +713,7 @@ mod linux {
 
     /// Give cards their new names. Two of them can swap, so all take a
     /// temporary one first.
-    fn rename(cards: &mut [(String, &Interface)]) {
+    pub fn rename(cards: &mut [(String, &Interface)]) {
         let mut moving = Vec::new();
         for (i, (name, interface)) in cards.iter_mut().enumerate() {
             let Some(new) = interface.rename.as_ref().filter(|new| *new != name) else {
@@ -817,18 +859,20 @@ mod linux {
         Ok(())
     }
 
-    pub fn apply(config: &Config) {
-        dhcpv6::stop_all();
-        let physical = || config.interfaces.iter().filter(|i| i.link.is_none());
+    /// The network cards of those interfaces that are wanted. It waits for them.
+    pub fn find_cards(
+        config: &Config,
+        wanted: impl Fn(&Interface) -> bool,
+    ) -> Vec<(String, &Interface)> {
+        let interfaces = config.interfaces.iter();
+        let physical: Vec<&Interface> =
+            interfaces.filter(|i| i.link.is_none() && wanted(i)).collect();
         let deadline = Instant::now() + CARD_WAIT;
-        while physical().any(|i| matching(i).is_empty()) && Instant::now() < deadline {
+        while physical.iter().any(|i| matching(i).is_empty()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(200));
         }
-        if let Err(e) = netlink::set_up("lo", true) {
-            fail("lo", e);
-        }
         let mut cards: Vec<(String, &Interface)> = Vec::new();
-        for interface in physical() {
+        for interface in physical {
             let names = matching(interface);
             if names.is_empty() {
                 fail(&interface.what(), "there is no such network card");
@@ -843,6 +887,15 @@ mod linux {
                 }
             }
         }
+        cards
+    }
+
+    pub fn apply(config: &Config) {
+        dhcpv6::stop_all();
+        if let Err(e) = netlink::set_up("lo", true) {
+            fail("lo", e);
+        }
+        let mut cards = find_cards(config, |_| true);
         rename(&mut cards);
         make_links(config, &mut cards);
         // The answers' servers are read back below, and must be this boot's.
@@ -856,11 +909,12 @@ mod linux {
             }
         }
         let leases = dhcp6_leases(&cards);
-        let nothing = config.dns.servers.is_empty() && config.dns.search.is_empty();
+        let dns = config.all_dns();
+        let nothing = dns.servers.is_empty() && dns.search.is_empty();
         if nothing && !leases.contains("nameserver ") && !leases.contains("search ") {
             return;
         }
-        match write_resolv_conf(&config.dns, Some(&leases), dhcp_dns) {
+        match write_resolv_conf(&dns, Some(&leases), dhcp_dns) {
             Ok(()) => println!("tinycloudinit: network: {RESOLV_CONF} written"),
             Err(e) => fail(RESOLV_CONF, e),
         }
@@ -1090,8 +1144,8 @@ config:
             ]
         );
         assert!(!first.dhcp4 && c.interfaces[1].dhcp4);
-        assert_eq!(c.dns.servers, [ip("192.168.8.252").unwrap()]);
-        assert_eq!(c.dns.search, ["g8.lo"]);
+        assert_eq!(c.all_dns().servers, [ip("192.168.8.252").unwrap()]);
+        assert_eq!(c.all_dns().search, ["g8.lo"]);
         assert_eq!(c.interfaces[1].dhcp6, Dhcp6::Addresses);
         assert!(c.left_out.is_empty(), "{:?}", c.left_out);
     }
@@ -1127,7 +1181,7 @@ config:
         assert_eq!(i.routes[0].to, addr("10.9.0.0/16"));
         assert_eq!(i.routes[0].metric, Some(5));
         assert_eq!(c.routes[0].to, addr("172.16.0.0/12"));
-        assert_eq!(c.dns.servers.len(), 2);
+        assert_eq!(c.all_dns().servers.len(), 2);
         let v = &c.interfaces[1];
         assert_eq!((v.id.as_str(), v.dhcp6), ("ens3.5", Dhcp6::Stateless));
         assert_eq!(v.new_mac.as_deref(), Some("52:54:00:aa:00:01"));
@@ -1170,7 +1224,7 @@ config:
         assert_eq!(i.routes[1].to.1, 0);
         assert!(i.routes[1].to.0.is_ipv6() && i.routes[2].on_link);
         assert_eq!(i.routes[3].to, addr("192.0.2.1/32"));
-        assert_eq!(c.dns.search, ["a.example", "b.example"]);
+        assert_eq!(c.all_dns().search, ["a.example", "b.example"]);
         let i = &c.interfaces[1];
         assert_eq!(i.name.as_deref(), Some("eth9"));
         assert!(i.dhcp4 && !i.dhcp_dns);

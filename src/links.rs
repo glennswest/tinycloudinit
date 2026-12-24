@@ -26,6 +26,9 @@ pub struct Setting {
     pub name: &'static str,
     pub attribute: u16,
     pub value: Vec<u8>,
+    /// Its key and value for NetworkManager and for systemd-networkd.
+    pub nm: (&'static str, String),
+    pub networkd: (&'static str, String),
 }
 
 pub const VLAN_ID: u16 = 1;
@@ -51,8 +54,15 @@ enum Form {
 }
 use Form::*;
 
-/// The setting's names (netplan's, then version 1's without its prefix).
-type Row = (&'static [&'static str], u16, Form);
+/// The setting's names (netplan's, then version 1's without its prefix), the
+/// kernel's number, and the keys of NetworkManager and systemd-networkd.
+type Row = (
+    &'static [&'static str],
+    u16,
+    Form,
+    &'static str,
+    &'static str,
+);
 
 /// In the order in which the kernel has to get them.
 const BOND: &[Row] = &[
@@ -67,29 +77,25 @@ const BOND: &[Row] = &[
             "802.3ad",
             "balance-tlb",
             "balance-alb",
-        ]),
-    ),
-    (&["mii-monitor-interval", "miimon"], 3, Millis),
-    (&["up-delay", "updelay"], 4, Millis),
-    (&["down-delay", "downdelay"], 5, Millis),
-    (&["arp-interval"], 7, Millis),
-    (&["arp-ip-targets", "arp-ip-target"], 8, Ipv4List),
+        ]), "mode", "Mode"),
+    (&["mii-monitor-interval", "miimon"], 3, Millis, "miimon", "MIIMonitorSec"),
+    (&["up-delay", "updelay"], 4, Millis, "updelay", "UpDelaySec"),
+    (&["down-delay", "downdelay"], 5, Millis, "downdelay", "DownDelaySec"),
+    (&["arp-interval"], 7, Millis, "arp_interval", "ARPIntervalSec"),
+    (&["arp-ip-targets", "arp-ip-target"], 8, Ipv4List, "arp_ip_target", "ARPIPTargets"),
     (
         &["arp-validate"],
         9,
-        Name32(&["none", "active", "backup", "all"]),
-    ),
-    (&["arp-all-targets"], 10, Name32(&["any", "all"])),
+        Name32(&["none", "active", "backup", "all"]), "arp_validate", "ARPValidate"),
+    (&["arp-all-targets"], 10, Name32(&["any", "all"]), "arp_all_targets", "ARPAllTargets"),
     (
         &["primary-reselect-policy", "primary-reselect"],
         12,
-        Name8(&["always", "better", "failure"]),
-    ),
+        Name8(&["always", "better", "failure"]), "primary_reselect", "PrimaryReselectPolicy"),
     (
         &["fail-over-mac-policy", "fail-over-mac"],
         13,
-        Name8(&["none", "active", "follow"]),
-    ),
+        Name8(&["none", "active", "follow"]), "fail_over_mac", "FailOverMACPolicy"),
     (
         &["transmit-hash-policy", "xmit-hash-policy"],
         14,
@@ -100,26 +106,25 @@ const BOND: &[Row] = &[
             "encap2+3",
             "encap3+4",
             "vlan+srcmac",
-        ]),
-    ),
-    (&["resend-igmp"], 15, U32),
-    (&["gratuitous-arp", "num-grat-arp"], 16, U8),
-    (&["all-members-active", "all-slaves-active"], 17, Bool8),
-    (&["min-links"], 18, U32),
-    (&["learn-packet-interval", "lp-interval"], 19, U32),
-    (&["packets-per-member", "packets-per-slave"], 20, U32),
-    (&["lacp-rate"], 21, Name8(&["slow", "fast"])),
-    (&["ad-select"], 22, Name8(&["stable", "bandwidth", "count"])),
+        ]), "xmit_hash_policy", "TransmitHashPolicy"),
+    (&["resend-igmp"], 15, U32, "resend_igmp", "ResendIGMP"),
+    (&["gratuitous-arp", "num-grat-arp"], 16, U8, "num_grat_arp", "GratuitousARP"),
+    (&["all-members-active", "all-slaves-active"], 17, Bool8, "all_slaves_active", "AllSlavesActive"),
+    (&["min-links"], 18, U32, "min_links", "MinLinks"),
+    (&["learn-packet-interval", "lp-interval"], 19, U32, "lp_interval", "LearnPacketIntervalSec"),
+    (&["packets-per-member", "packets-per-slave"], 20, U32, "packets_per_slave", "PacketsPerSlave"),
+    (&["lacp-rate"], 21, Name8(&["slow", "fast"]), "lacp_rate", "LACPTransmitRate"),
+    (&["ad-select"], 22, Name8(&["stable", "bandwidth", "count"]), "ad_select", "AdSelect"),
 ];
 
 /// STP is first: without it the kernel takes any delay.
 const BRIDGE: &[Row] = &[
-    (&["stp"], 5, Bool32),
-    (&["forward-delay", "fd"], 1, Ticks),
-    (&["hello-time", "hello"], 2, Ticks),
-    (&["max-age", "maxage"], 3, Ticks),
-    (&["ageing-time", "ageing"], 4, Ticks),
-    (&["priority", "bridgeprio"], 6, U16),
+    (&["stp"], 5, Bool32, "stp", "STP"),
+    (&["forward-delay", "fd"], 1, Ticks, "forward-delay", "ForwardDelaySec"),
+    (&["hello-time", "hello"], 2, Ticks, "hello-time", "HelloTimeSec"),
+    (&["max-age", "maxage"], 3, Ticks, "max-age", "MaxAgeSec"),
+    (&["ageing-time", "ageing"], 4, Ticks, "ageing-time", "AgeingTimeSec"),
+    (&["priority", "bridgeprio"], 6, U16, "priority", "Priority"),
 ];
 
 /// Numbers with a unit, in milliseconds.
@@ -136,6 +141,33 @@ fn millis(text: &str, default_unit: f64) -> Option<u32> {
     (0.0..=f64::from(i32::MAX))
         .contains(&value)
         .then_some(value.round() as u32)
+}
+
+/// The value as NetworkManager and systemd-networkd take it.
+fn words(form: &Form, value: &[u8]) -> (String, String) {
+    let number = match *value {
+        [a] => u64::from(a),
+        [a, b] => u64::from(u16::from_ne_bytes([a, b])),
+        [a, b, c, d] => u64::from(u32::from_ne_bytes([a, b, c, d])),
+        _ => 0,
+    };
+    let both = |text: String| (text.clone(), text);
+    match form {
+        U8 | U16 | U32 | Bool8 => both(number.to_string()),
+        Bool32 => ((number != 0).to_string(), number.to_string()),
+        Name8(names) | Name32(names) => both(names[number as usize].to_string()),
+        Millis => (number.to_string(), format!("{number}ms")),
+        // NetworkManager has whole seconds.
+        Ticks => (number.div_ceil(100).to_string(), format!("{}ms", number * 10)),
+        Ipv4List => {
+            let targets = value.chunks(8).map(|t| {
+                let address: Vec<String> = t[4..].iter().map(u8::to_string).collect();
+                address.join(".")
+            });
+            let targets: Vec<String> = targets.collect();
+            (targets.join(","), targets.join(" "))
+        }
+    }
 }
 
 fn encode(form: &Form, value: &Value) -> Option<Vec<u8>> {
@@ -233,7 +265,7 @@ impl Link {
         }
         let table = if kind == "bond" { BOND } else { BRIDGE };
         let mut bad = Vec::new();
-        for (names, attribute, form) in table {
+        for (names, attribute, form, nm, networkd) in table {
             let Some(at) = given
                 .iter()
                 .position(|(key, _)| names.contains(&key.as_str()))
@@ -242,11 +274,16 @@ impl Link {
             };
             let (key, value) = given.remove(at);
             match encode(form, value) {
-                Some(value) => link.settings.push(Setting {
-                    name: names[0],
-                    attribute: *attribute,
-                    value,
-                }),
+                Some(value) => {
+                    let (for_nm, for_networkd) = words(form, &value);
+                    link.settings.push(Setting {
+                        name: names[0],
+                        attribute: *attribute,
+                        value,
+                        nm: (nm, for_nm),
+                        networkd: (networkd, for_networkd),
+                    });
+                }
                 None => bad.push(key),
             }
         }
@@ -258,6 +295,8 @@ impl Link {
                     name: "stp",
                     attribute: 5,
                     value: 1u32.to_ne_bytes().to_vec(),
+                    nm: ("stp", "true".into()),
+                    networkd: ("STP", "1".into()),
                 },
             );
         }
@@ -277,16 +316,23 @@ impl Link {
                 continue;
             };
             for (member, number) in ports {
-                let (name, value) = if attribute == BRPORT_COST {
-                    ("path-cost", number.to_ne_bytes().to_vec())
+                let setting = if attribute == BRPORT_COST {
+                    Setting {
+                        name: "path-cost",
+                        attribute,
+                        value: number.to_ne_bytes().to_vec(),
+                        nm: ("path-cost", number.to_string()),
+                        networkd: ("Cost", number.to_string()),
+                    }
                 } else {
                     let number = u16::try_from(number).unwrap_or(u16::MAX);
-                    ("port-priority", number.to_ne_bytes().to_vec())
-                };
-                let setting = Setting {
-                    name,
-                    attribute,
-                    value,
+                    Setting {
+                        name: "port-priority",
+                        attribute,
+                        value: number.to_ne_bytes().to_vec(),
+                        nm: ("priority", number.to_string()),
+                        networkd: ("Priority", number.to_string()),
+                    }
                 };
                 link.ports.push((member, setting));
             }
@@ -346,6 +392,13 @@ mod tests {
         assert_eq!(setting(&one, "up-delay"), 1000u32.to_ne_bytes());
         let targets = setting(&one, "arp-ip-targets");
         assert_eq!((targets.len(), &targets[12..]), (16, &[10, 0, 0, 2][..]));
+        let words = |name: &str| {
+            let found = one.settings.iter().find(|s| s.name == name).unwrap();
+            [found.nm.1.clone(), found.networkd.1.clone()]
+        };
+        assert_eq!(words("arp-ip-targets"), ["10.0.0.1,10.0.0.2", "10.0.0.1 10.0.0.2"]);
+        assert_eq!(words("mode"), ["802.3ad", "802.3ad"]);
+        assert_eq!(words("up-delay"), ["1000", "1000ms"]);
         assert_eq!(one.primary.as_deref(), Some("a"));
         assert_eq!(one.needs().count(), 2);
     }

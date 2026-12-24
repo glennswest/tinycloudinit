@@ -1,0 +1,25 @@
+[Unit]
+Description=Tiny cloud-init, network configuration of the seed
+Documentation=https://github.com/glennswest/tinycloudinit
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-udevd.service systemd-udev-trigger.service
+Wants=network-pre.target
+Before=network-pre.target NetworkManager.service systemd-networkd.service shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/usr/local/sbin /var/lib/tinycloudinit
+ConditionPathExists=!/etc/tinycloudinit.disabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The seed's CD and the network cards have to be there.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
+ExecStart=/usr/local/sbin/tinycloudinit --network
+# There is no network-config.
+SuccessExitStatus=3
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
