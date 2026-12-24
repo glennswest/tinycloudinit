@@ -135,7 +135,7 @@ cloud-init does:
 | `manage_etc_hosts` | `true` writes a minimal `/etc/hosts` with the fqdn |
 | `users` | `name`, `gecos`, `shell`, `homedir`, `groups` (string or list), `sudo` (string or list), `passwd` (crypt hash), `lock_passwd`, `system`, `ssh_authorized_keys` |
 | `ssh_authorized_keys` | top-level keys are installed for **root** |
-| `ssh_keys` | host keys, `ed25519_private`, `ed25519_public`, `ed25519_certificate` and the same for `ecdsa`, `rsa`, `dsa`, into `/etc/ssh/ssh_host_TYPE_key`. A missing public half is taken from the private one |
+| `ssh_keys` | the host keys to install as `ed25519_private`, `ed25519_public`, `ed25519_certificate` and the same for `ecdsa`, `rsa`, `dsa`, into `/etc/ssh/ssh_host_TYPE_key`. A missing public half is taken from the private one |
 | `ssh_genkeytypes` | without `ssh_keys`, host keys that are missing are made: `[ed25519]` by default. Other types need `ssh-keygen` |
 | `ssh_deletekeys` | `true` removes the image's host keys first. Off by default, unlike cloud-init: set it for images that were copied from a running system |
 | `ssh_pwauth` | `true` or `false` sets sshd's `PasswordAuthentication`, in `/etc/ssh/sshd_config.d/50-cloud-init.conf` where that is included, else in `sshd_config`; `unchanged` or absent leaves it |

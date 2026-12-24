@@ -74,6 +74,7 @@ External tools on the target, all optional: `useradd`, `usermod`, `chpasswd`
   - [x] boot test of both
   - [x] release v1.2.0
   - [ ] the proof on Lite, once it carries v1.2.0 (stormcos-lite#39)
+- [x] #10: secret scan, a false alarm on a setting's name in the README
 - [x] #6, for the next minor release: `network-config` under systemd
   - [x] files for NetworkManager and systemd-networkd (`src/network/managers.rs`), `tinycloudinit-network.service`
   - [x] boot test of a Fedora root with each manager, CD and HTTP seed (`test/boot/systemd.sh`)
