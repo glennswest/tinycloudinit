@@ -92,6 +92,9 @@ UNIT
 # What networkd does for a card without a configuration, as NetworkManager does.
 mkdir -p "$tree/etc/systemd/network"
 printf '[Match]\nType=ether\nKind=!*\n[Network]\nDHCP=yes\n' >"$tree/etc/systemd/network/80-dhcp.network"
+# Nobody answers DHCP there, and networkd would wait 120 s for it to be online.
+printf '[Match]\nPermanentMACAddress=52:54:00:00:00:03\n[Link]\nRequiredForOnline=no\n[Network]\nDHCP=yes\n' \
+  >"$tree/etc/systemd/network/70-third.network"
 
 pack() { cpio -o -H newc -R 0:0 --quiet | gzip -1; }
 systemctl --root="$tree" preset-all 2>/dev/null
@@ -123,6 +126,19 @@ config:
   mac_address: "52:54:00:00:00:01"
   subnets:
   - {type: static, address: 10.0.2.21/24, gateway: 10.0.2.2}
+- type: bridge
+  name: br1
+  bridge_interfaces: [bond1]
+  params: {bridge_stp: 'off', bridge_fd: 0}
+  subnets:
+  - {type: static, address: 10.78.0.1/24}
+- type: bond
+  name: bond1
+  bond_interfaces: [port1]
+  params: {bond-mode: active-backup, bond-miimon: 100}
+- type: physical
+  name: port1
+  mac_address: "52:54:00:00:00:03"
 - type: vlan
   name: lan0.7
   vlan_link: lan0
@@ -147,6 +163,6 @@ for manager in nm networkd; do
     -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw"
   echo "== asked of the DHCPv6 server =="
   tr -d '\0' <"$work/wire.log" | sort | uniq -c
-  boot "$work/$manager" "$manager-http" "$arguments ds=nocloud;s=http://10.0.2.2:$port/seed" "${card[@]}"
+  boot "$work/$manager" "$manager-http" "$arguments ds=nocloud;s=http://10.0.2.2:$port/seed" "${card[@]}" "${third[@]}"
 done
 exit "$failed"

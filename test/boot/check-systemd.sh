@@ -81,6 +81,10 @@ else
   expect "default route" default_route 'e[a-z0-9]*'
   expect "the VLAN" has /proc/net/vlan/lan0.7 "VID: 7"
   expect "the VLAN's address" address lan0.7 10.7.0.1/24
+  expect "the bond's mode" sys bond1/bonding/mode "active-backup 1"
+  expect "the bond has a member" test -n "$(cat /sys/class/net/bond1/bonding/slaves)"
+  expect "the bridge's member" test -e /sys/class/net/br1/brif/bond1
+  expect "the bridge's address" address br1 10.78.0.1/24
   expect "a name for the next boot" grep -q Name=lan0 /etc/systemd/network/10-cloud-init-lan0.link
 fi
 expect "the host answers" answers

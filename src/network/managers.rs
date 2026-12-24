@@ -129,6 +129,23 @@ fn system_name(interface: &Interface) -> Option<&str> {
     interface.rename.as_deref().or(plain)
 }
 
+/// How many VLANs an interface is on top of, itself included.
+fn vlan_depth(id: &str, all: &[Interface]) -> usize {
+    let mut depth = 0;
+    let mut id = id;
+    // One that is on itself has no end.
+    while depth <= all.len() {
+        let interface = all.iter().find(|each| each.id == id);
+        let link = interface.and_then(|each| each.link.as_ref());
+        let Some(parent) = link.and_then(|link| link.parent.as_deref()) else {
+            break;
+        };
+        depth += 1;
+        id = parent;
+    }
+    depth
+}
+
 /// Give every interface what the configuration says for all, and an entry to
 /// those that it only mentions. Returns what cannot be said to a manager.
 fn complete(config: &mut Config) -> Vec<String> {
@@ -146,6 +163,17 @@ fn complete(config: &mut Config) -> Vec<String> {
             config.interfaces.push(interface);
         }
     }
+    // NetworkManager, once it runs, does not make a VLAN whose file it reads
+    // before that of the interface below it.
+    let depths: Vec<(String, usize)> = config
+        .interfaces
+        .iter()
+        .map(|each| (each.id.clone(), vlan_depth(&each.id, &config.interfaces)))
+        .collect();
+    config.interfaces.sort_by_key(|each| {
+        let found = depths.iter().find(|(id, _)| *id == each.id);
+        found.map_or(0, |(_, depth)| *depth)
+    });
     for route in std::mem::take(&mut config.routes) {
         let near = config.interfaces.iter_mut().find(|interface| {
             let mut networks = interface.addresses.iter();
@@ -578,10 +606,20 @@ pub fn hand_over(text: &str, state_dir: &Path, dry_run: bool) -> bool {
         return true;
     }
     remove_files();
+    let one_by_one = running && manager == NetworkManager;
+    if one_by_one {
+        run("nmcli", &["connection", "reload"]);
+    }
     let mut complete = true;
     for file in &files {
         match write(file) {
-            Ok(()) => println!("tinycloudinit: network: {} written", file.path.display()),
+            Ok(()) => {
+                let path = file.path.display().to_string();
+                println!("tinycloudinit: network: {path} written");
+                if one_by_one && file.path.starts_with(CONNECTIONS) {
+                    run("nmcli", &["connection", "load", &path]);
+                }
+            }
             Err(e) => {
                 fail(&file.path.display().to_string(), e);
                 complete = false;
@@ -599,7 +637,7 @@ pub fn hand_over(text: &str, state_dir: &Path, dry_run: bool) -> bool {
         if config.interfaces.iter().any(|i| i.rename.is_some()) {
             println!("tinycloudinit: network: new names of cards are for the next boot");
         }
-        reload(manager, &config.interfaces);
+        activate(manager, &config.interfaces);
     }
     true
 }
@@ -613,12 +651,11 @@ fn run(program: &str, arguments: &[&str]) {
     }
 }
 
-/// Have a manager that is running take the files.
-fn reload(manager: Manager, interfaces: &[Interface]) {
+/// Have a manager that is running use the files.
+fn activate(manager: Manager, interfaces: &[Interface]) {
     match manager {
         Networkd => run("networkctl", &["reload"]),
         NetworkManager => {
-            run("nmcli", &["connection", "reload"]);
             // Cards first: one in a bond brings the bond up, which a VLAN needs.
             // Bonds and bridges themselves would lose their members again.
             let empty = |link: &Link| link.members.is_empty();
@@ -794,6 +831,22 @@ config:
         assert!(text(&files, "cloud-init-br.nmconnection").contains("stp=false"));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("172.32.0.0/12"));
+    }
+
+    #[test]
+    fn a_vlan_comes_after_what_it_is_on() {
+        let text_3 = "version: 2
+vlans:
+  c: {id: 3, link: b}
+  b: {id: 2, link: a}
+  x: {id: 4, link: y}
+  y: {id: 5, link: x}
+ethernets: {a: {dhcp4: true}}
+";
+        let (files, _) = rendered(NetworkManager, text_3);
+        let at = |name: &str| files.iter().position(|f| f.path.ends_with(name)).unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|id| at(&format!("cloud-init-{id}.nmconnection")));
+        assert!(a < b && b < c, "{a} {b} {c}");
     }
 
     #[test]
