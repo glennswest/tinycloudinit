@@ -12,6 +12,8 @@
 # The system is made of this machine's Fedora release, from its package mirrors,
 # without root. check-systemd.sh makes the checks in it.
 set -euo pipefail
+# The build user's own (077) would close the system's directories to its services.
+umask 022
 binary=$(realpath "$1")
 cd "$(dirname "$0")"
 repo=$(cd ../.. && pwd)
@@ -59,8 +61,7 @@ install -m 755 "$binary" "$tree/usr/local/sbin/tinycloudinit"
 units=$tree/etc/systemd/system
 install -D -m 644 -t "$units" ../../systemd/tinycloudinit.service ../../systemd/tinycloudinit-network.service
 install -m 755 check-systemd.sh "$tree/check"
-# The services' sandboxes want a root that can be moved, which the initramfs is
-# not.
+# A root file system of its own, as an installed system has.
 cat >"$tree/init" <<'INIT'
 #!/usr/bin/bash
 export PATH=/usr/bin
