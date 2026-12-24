@@ -77,25 +77,67 @@ const BOND: &[Row] = &[
             "802.3ad",
             "balance-tlb",
             "balance-alb",
-        ]), "mode", "Mode"),
-    (&["mii-monitor-interval", "miimon"], 3, Millis, "miimon", "MIIMonitorSec"),
+        ]),
+        "mode",
+        "Mode",
+    ),
+    (
+        &["mii-monitor-interval", "miimon"],
+        3,
+        Millis,
+        "miimon",
+        "MIIMonitorSec",
+    ),
     (&["up-delay", "updelay"], 4, Millis, "updelay", "UpDelaySec"),
-    (&["down-delay", "downdelay"], 5, Millis, "downdelay", "DownDelaySec"),
-    (&["arp-interval"], 7, Millis, "arp_interval", "ARPIntervalSec"),
-    (&["arp-ip-targets", "arp-ip-target"], 8, Ipv4List, "arp_ip_target", "ARPIPTargets"),
+    (
+        &["down-delay", "downdelay"],
+        5,
+        Millis,
+        "downdelay",
+        "DownDelaySec",
+    ),
+    (
+        &["arp-interval"],
+        7,
+        Millis,
+        "arp_interval",
+        "ARPIntervalSec",
+    ),
+    (
+        &["arp-ip-targets", "arp-ip-target"],
+        8,
+        Ipv4List,
+        "arp_ip_target",
+        "ARPIPTargets",
+    ),
     (
         &["arp-validate"],
         9,
-        Name32(&["none", "active", "backup", "all"]), "arp_validate", "ARPValidate"),
-    (&["arp-all-targets"], 10, Name32(&["any", "all"]), "arp_all_targets", "ARPAllTargets"),
+        Name32(&["none", "active", "backup", "all"]),
+        "arp_validate",
+        "ARPValidate",
+    ),
+    (
+        &["arp-all-targets"],
+        10,
+        Name32(&["any", "all"]),
+        "arp_all_targets",
+        "ARPAllTargets",
+    ),
     (
         &["primary-reselect-policy", "primary-reselect"],
         12,
-        Name8(&["always", "better", "failure"]), "primary_reselect", "PrimaryReselectPolicy"),
+        Name8(&["always", "better", "failure"]),
+        "primary_reselect",
+        "PrimaryReselectPolicy",
+    ),
     (
         &["fail-over-mac-policy", "fail-over-mac"],
         13,
-        Name8(&["none", "active", "follow"]), "fail_over_mac", "FailOverMACPolicy"),
+        Name8(&["none", "active", "follow"]),
+        "fail_over_mac",
+        "FailOverMACPolicy",
+    ),
     (
         &["transmit-hash-policy", "xmit-hash-policy"],
         14,
@@ -106,24 +148,81 @@ const BOND: &[Row] = &[
             "encap2+3",
             "encap3+4",
             "vlan+srcmac",
-        ]), "xmit_hash_policy", "TransmitHashPolicy"),
+        ]),
+        "xmit_hash_policy",
+        "TransmitHashPolicy",
+    ),
     (&["resend-igmp"], 15, U32, "resend_igmp", "ResendIGMP"),
-    (&["gratuitous-arp", "num-grat-arp"], 16, U8, "num_grat_arp", "GratuitousARP"),
-    (&["all-members-active", "all-slaves-active"], 17, Bool8, "all_slaves_active", "AllSlavesActive"),
+    (
+        &["gratuitous-arp", "num-grat-arp"],
+        16,
+        U8,
+        "num_grat_arp",
+        "GratuitousARP",
+    ),
+    (
+        &["all-members-active", "all-slaves-active"],
+        17,
+        Bool8,
+        "all_slaves_active",
+        "AllSlavesActive",
+    ),
     (&["min-links"], 18, U32, "min_links", "MinLinks"),
-    (&["learn-packet-interval", "lp-interval"], 19, U32, "lp_interval", "LearnPacketIntervalSec"),
-    (&["packets-per-member", "packets-per-slave"], 20, U32, "packets_per_slave", "PacketsPerSlave"),
-    (&["lacp-rate"], 21, Name8(&["slow", "fast"]), "lacp_rate", "LACPTransmitRate"),
-    (&["ad-select"], 22, Name8(&["stable", "bandwidth", "count"]), "ad_select", "AdSelect"),
+    (
+        &["learn-packet-interval", "lp-interval"],
+        19,
+        U32,
+        "lp_interval",
+        "LearnPacketIntervalSec",
+    ),
+    (
+        &["packets-per-member", "packets-per-slave"],
+        20,
+        U32,
+        "packets_per_slave",
+        "PacketsPerSlave",
+    ),
+    (
+        &["lacp-rate"],
+        21,
+        Name8(&["slow", "fast"]),
+        "lacp_rate",
+        "LACPTransmitRate",
+    ),
+    (
+        &["ad-select"],
+        22,
+        Name8(&["stable", "bandwidth", "count"]),
+        "ad_select",
+        "AdSelect",
+    ),
 ];
 
 /// STP is first: without it the kernel takes any delay.
 const BRIDGE: &[Row] = &[
     (&["stp"], 5, Bool32, "stp", "STP"),
-    (&["forward-delay", "fd"], 1, Ticks, "forward-delay", "ForwardDelaySec"),
-    (&["hello-time", "hello"], 2, Ticks, "hello-time", "HelloTimeSec"),
+    (
+        &["forward-delay", "fd"],
+        1,
+        Ticks,
+        "forward-delay",
+        "ForwardDelaySec",
+    ),
+    (
+        &["hello-time", "hello"],
+        2,
+        Ticks,
+        "hello-time",
+        "HelloTimeSec",
+    ),
     (&["max-age", "maxage"], 3, Ticks, "max-age", "MaxAgeSec"),
-    (&["ageing-time", "ageing"], 4, Ticks, "ageing-time", "AgeingTimeSec"),
+    (
+        &["ageing-time", "ageing"],
+        4,
+        Ticks,
+        "ageing-time",
+        "AgeingTimeSec",
+    ),
     (&["priority", "bridgeprio"], 6, U16, "priority", "Priority"),
 ];
 
@@ -158,7 +257,10 @@ fn words(form: &Form, value: &[u8]) -> (String, String) {
         Name8(names) | Name32(names) => both(names[number as usize].to_string()),
         Millis => (number.to_string(), format!("{number}ms")),
         // NetworkManager has whole seconds.
-        Ticks => (number.div_ceil(100).to_string(), format!("{}ms", number * 10)),
+        Ticks => (
+            number.div_ceil(100).to_string(),
+            format!("{}ms", number * 10),
+        ),
         Ipv4List => {
             let targets = value.chunks(8).map(|t| {
                 let address: Vec<String> = t[4..].iter().map(u8::to_string).collect();
@@ -396,7 +498,10 @@ mod tests {
             let found = one.settings.iter().find(|s| s.name == name).unwrap();
             [found.nm.1.clone(), found.networkd.1.clone()]
         };
-        assert_eq!(words("arp-ip-targets"), ["10.0.0.1,10.0.0.2", "10.0.0.1 10.0.0.2"]);
+        assert_eq!(
+            words("arp-ip-targets"),
+            ["10.0.0.1,10.0.0.2", "10.0.0.1 10.0.0.2"]
+        );
         assert_eq!(words("mode"), ["802.3ad", "802.3ad"]);
         assert_eq!(words("up-delay"), ["1000", "1000ms"]);
         assert_eq!(one.primary.as_deref(), Some("a"));

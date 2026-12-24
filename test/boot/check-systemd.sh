@@ -4,11 +4,12 @@ word() { tr ' ' '\n' </proc/cmdline | sed -n "s/^$1=//p"; }
 case=$(word case)
 port=$(word port)
 passed=1
+retries=60
 expect() { # what command...
   local what=$1
   shift
   # A manager can still be at it.
-  for _ in $(seq 60); do
+  for _ in $(seq "$retries"); do
     if "$@" >/dev/null 2>&1; then
       echo "ok   $what"
       return
@@ -17,6 +18,7 @@ expect() { # what command...
   done
   echo "FAIL $what: $*"
   passed=0
+  retries=6 # the log is worth more than the wait
 }
 has() { [[ $(cat "$1" 2>/dev/null) == *"$2"* ]]; } # file text
 sys() { [[ $(cat "/sys/class/net/$1" 2>/dev/null) == "$2" ]]; }
@@ -92,6 +94,9 @@ expect "a change by hand stays" grep -q "by hand" "$file"
 if ((passed)); then
   echo "BOOT-TEST-PASSED $case"
 else
+  systemctl --no-pager --failed
+  systemctl --no-pager --full status "$manager"
+  journalctl -b --no-pager -p warning | tail -60
   ip address
   ip route
   networkctl --no-pager list

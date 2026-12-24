@@ -865,8 +865,9 @@ mod linux {
         wanted: impl Fn(&Interface) -> bool,
     ) -> Vec<(String, &Interface)> {
         let interfaces = config.interfaces.iter();
-        let physical: Vec<&Interface> =
-            interfaces.filter(|i| i.link.is_none() && wanted(i)).collect();
+        let physical: Vec<&Interface> = interfaces
+            .filter(|i| i.link.is_none() && wanted(i))
+            .collect();
         let deadline = Instant::now() + CARD_WAIT;
         while physical.iter().any(|i| matching(i).is_empty()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(200));

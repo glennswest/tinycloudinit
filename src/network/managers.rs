@@ -30,7 +30,9 @@ const CONNECTION_PREFIX: &str = "cloud-init-";
 const UNIT_PREFIX: &str = "10-cloud-init-";
 
 fn systemctl(verb: &str, unit: &str) -> bool {
-    let run = Command::new("systemctl").args([verb, "--quiet", unit]).status();
+    let run = Command::new("systemctl")
+        .args([verb, "--quiet", unit])
+        .status();
     run.is_ok_and(|status| status.success())
 }
 
@@ -94,7 +96,13 @@ fn uuid(id: &str) -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let parts = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]];
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
     parts.join("-")
 }
 
@@ -141,7 +149,9 @@ fn complete(config: &mut Config) -> Vec<String> {
     for route in std::mem::take(&mut config.routes) {
         let near = config.interfaces.iter_mut().find(|interface| {
             let mut networks = interface.addresses.iter();
-            route.via.is_some_and(|via| networks.any(|network| contains(*network, via)))
+            route
+                .via
+                .is_some_and(|via| networks.any(|network| contains(*network, via)))
         });
         match near {
             Some(interface) => interface.routes.push(route),
@@ -211,7 +221,10 @@ fn connection(interface: &Interface, all: &[Interface], problems: &mut Vec<Strin
     ini.section("connection");
     ini.set("id", format!("cloud-init {id}"));
     ini.set("uuid", uuid(id));
-    ini.set("type", interface.link.as_ref().map_or("ethernet", |l| l.kind));
+    ini.set(
+        "type",
+        interface.link.as_ref().map_or("ethernet", |l| l.kind),
+    );
     // Before a profile that the image has for the same card.
     ini.set("autoconnect-priority", 120);
     let master = master(id, all);
@@ -273,10 +286,8 @@ fn connection(interface: &Interface, all: &[Interface], problems: &mut Vec<Strin
         }
     }
     File {
-        path: Path::new(CONNECTIONS).join(format!(
-            "{CONNECTION_PREFIX}{}.nmconnection",
-            file_name(id)
-        )),
+        path: Path::new(CONNECTIONS)
+            .join(format!("{CONNECTION_PREFIX}{}.nmconnection", file_name(id))),
         text: ini.0,
         mode: 0o600,
     }
@@ -284,12 +295,27 @@ fn connection(interface: &Interface, all: &[Interface], problems: &mut Vec<Strin
 
 /// The section `ipv4` or `ipv6`.
 fn family(ini: &mut Ini, interface: &Interface, v4: bool, problems: &mut Vec<String>) {
-    let addresses: Vec<_> = interface.addresses.iter().filter(|a| a.0.is_ipv4() == v4).collect();
-    let mut routes: Vec<&Route> =
-        interface.routes.iter().filter(|r| r.to.0.is_ipv4() == v4).collect();
-    let servers: Vec<_> =
-        interface.dns.servers.iter().filter(|server| server.is_ipv4() == v4).collect();
-    let asks = if v4 { interface.dhcp4 } else { interface.dhcp6 != Dhcp6::No };
+    let addresses: Vec<_> = interface
+        .addresses
+        .iter()
+        .filter(|a| a.0.is_ipv4() == v4)
+        .collect();
+    let mut routes: Vec<&Route> = interface
+        .routes
+        .iter()
+        .filter(|r| r.to.0.is_ipv4() == v4)
+        .collect();
+    let servers: Vec<_> = interface
+        .dns
+        .servers
+        .iter()
+        .filter(|server| server.is_ipv4() == v4)
+        .collect();
+    let asks = if v4 {
+        interface.dhcp4
+    } else {
+        interface.dhcp6 != Dhcp6::No
+    };
     let method = match (asks, addresses.is_empty()) {
         (true, _) => "auto",
         (false, false) => "manual",
@@ -302,7 +328,9 @@ fn family(ini: &mut Ini, interface: &Interface, v4: bool, problems: &mut Vec<Str
     if method == "disabled" {
         if !routes.is_empty() || !servers.is_empty() {
             let id = &interface.id;
-            problems.push(format!("an IPv4 route or name server of {id}, which has no IPv4 address,"));
+            problems.push(format!(
+                "an IPv4 route or name server of {id}, which has no IPv4 address,"
+            ));
         }
         return;
     }
@@ -332,9 +360,16 @@ fn family(ini: &mut Ini, interface: &Interface, v4: bool, problems: &mut Vec<Str
     ini.set_if("dns", joined(&servers, ";").map(|s| s + ";"));
     // The domains hold for both; one section says them.
     if v4 || (interface.addresses.iter().all(|a| !a.0.is_ipv4()) && !interface.dhcp4) {
-        ini.set_if("dns-search", joined(&interface.dns.search, ";").map(|s| s + ";"));
+        ini.set_if(
+            "dns-search",
+            joined(&interface.dns.search, ";").map(|s| s + ";"),
+        );
     }
-    let use_dns = if v4 { interface.dhcp_dns } else { interface.dhcp6_dns };
+    let use_dns = if v4 {
+        interface.dhcp_dns
+    } else {
+        interface.dhcp6_dns
+    };
     if asks && !use_dns {
         ini.set("ignore-auto-dns", true);
     }
@@ -371,7 +406,10 @@ fn network(interface: &Interface, all: &[Interface]) -> File {
     } else {
         ini.set_if("PermanentMACAddress", interface.mac.as_ref());
         if interface.mac.is_none() {
-            ini.set_if("Name", interface.rename.as_ref().or(interface.name.as_ref()));
+            ini.set_if(
+                "Name",
+                interface.rename.as_ref().or(interface.name.as_ref()),
+            );
         }
         ini.set_if("Driver", interface.driver.as_ref());
         // Not what is made on a card, with its MAC address.
@@ -438,10 +476,13 @@ fn network(interface: &Interface, all: &[Interface]) -> File {
     if interface.dhcp6 != Dhcp6::No {
         ini.section("DHCPv6");
         // It asks even where no router says that there is a server.
-        ini.set("WithoutRA", match interface.dhcp6 {
-            Dhcp6::Stateless => "information-request",
-            _ => "solicit",
-        });
+        ini.set(
+            "WithoutRA",
+            match interface.dhcp6 {
+                Dhcp6::Stateless => "information-request",
+                _ => "solicit",
+            },
+        );
         if !interface.dhcp6_dns {
             ini.set("UseDNS", false);
         }
@@ -527,7 +568,12 @@ pub fn hand_over(text: &str, state_dir: &Path, dry_run: bool) -> bool {
     }
     if dry_run {
         for file in files {
-            println!("DRY: would write {} ({:o}):\n{}", file.path.display(), file.mode, file.text);
+            println!(
+                "DRY: would write {} ({:o}):\n{}",
+                file.path.display(),
+                file.mode,
+                file.text
+            );
         }
         return true;
     }
@@ -543,8 +589,8 @@ pub fn hand_over(text: &str, state_dir: &Path, dry_run: bool) -> bool {
         }
     }
     if complete {
-        let kept = fs::create_dir_all(state_dir)
-            .and_then(|()| private_write(&marker(state_dir), &state));
+        let kept =
+            fs::create_dir_all(state_dir).and_then(|()| private_write(&marker(state_dir), &state));
         if let Err(e) = kept {
             fail(&marker(state_dir).display().to_string(), e);
         }
@@ -576,15 +622,23 @@ fn reload(manager: Manager, interfaces: &[Interface]) {
             // Cards first: one in a bond brings the bond up, which a VLAN needs.
             // Bonds and bridges themselves would lose their members again.
             let empty = |link: &Link| link.members.is_empty();
-            let up = interfaces.iter().filter(|i| i.link.as_ref().is_none_or(empty));
+            let up = interfaces
+                .iter()
+                .filter(|i| i.link.as_ref().is_none_or(empty));
             let (cards, links): (Vec<_>, Vec<_>) = up.partition(|i| i.link.is_none());
             for interface in cards.into_iter().chain(links) {
                 let uuid = uuid(&interface.id);
-                run("nmcli", &["--wait", "30", "connection", "up", "uuid", &uuid]);
+                run(
+                    "nmcli",
+                    &["--wait", "30", "connection", "up", "uuid", &uuid],
+                );
             }
         }
     }
-    println!("tinycloudinit: network: {} has the configuration", manager.unit());
+    println!(
+        "tinycloudinit: network: {} has the configuration",
+        manager.unit()
+    );
 }
 
 #[cfg(test)]
@@ -626,7 +680,10 @@ vlans:
     fn text(files: &[File], name: &str) -> String {
         let file = files.iter().find(|file| file.path.ends_with(name));
         let file = file.unwrap_or_else(|| panic!("{name}: {files:?}"));
-        let lines = file.text.lines().filter(|l| !l.starts_with("uuid=") && !l.is_empty());
+        let lines = file
+            .text
+            .lines()
+            .filter(|l| !l.starts_with("uuid=") && !l.is_empty());
         lines.collect::<Vec<_>>().join("\n")
     }
 
@@ -655,12 +712,24 @@ vlans:
             "{bond}"
         );
         let bridge = text(&files, "cloud-init-br0.nmconnection");
-        assert!(bridge.contains("[bridge]\nstp=false\nforward-delay=4\n"), "{bridge}");
-        assert!(bridge.ends_with("[ipv4]\nmethod=disabled\n[ipv6]\nmethod=auto"), "{bridge}");
+        assert!(
+            bridge.contains("[bridge]\nstp=false\nforward-delay=4\n"),
+            "{bridge}"
+        );
+        assert!(
+            bridge.ends_with("[ipv4]\nmethod=disabled\n[ipv6]\nmethod=auto"),
+            "{bridge}"
+        );
         let vlan = text(&files, "cloud-init-br0.5.nmconnection");
-        assert!(vlan.contains(&format!("[vlan]\nid=5\nparent={}", uuid("br0"))), "{vlan}");
+        assert!(
+            vlan.contains(&format!("[vlan]\nid=5\nparent={}", uuid("br0"))),
+            "{vlan}"
+        );
         let dhcp = text(&files, "cloud-init-eth9.nmconnection");
-        assert!(dhcp.contains("[ipv4]\nmethod=auto\nignore-auto-dns=true\n"), "{dhcp}");
+        assert!(
+            dhcp.contains("[ipv4]\nmethod=auto\nignore-auto-dns=true\n"),
+            "{dhcp}"
+        );
         // One that only the bond mentions.
         assert!(text(&files, "cloud-init-eth8.nmconnection").contains("interface-name=eth8"));
         assert!(files.iter().skip(1).all(|file| file.mode == 0o600));
@@ -693,11 +762,16 @@ vlans:
             "[Match]\nName=bond0\n[Link]\n[Network]\nBridge=br0\nLinkLocalAddressing=no\n\
              [Bridge]\nCost=50"
         );
-        assert!(text(&files, "10-cloud-init-eth8.network").contains("Bond=bond0\nPrimarySlave=true"));
+        assert!(
+            text(&files, "10-cloud-init-eth8.network").contains("Bond=bond0\nPrimarySlave=true")
+        );
         assert!(text(&files, "10-cloud-init-br0.network").contains("VLAN=br0.5"));
         assert!(text(&files, "10-cloud-init-br0.netdev").ends_with("STP=0\nForwardDelaySec=4000ms"));
         let vlan = text(&files, "10-cloud-init-br0.5.network");
-        assert!(vlan.ends_with("DHCP=ipv6\n[DHCPv6]\nWithoutRA=solicit"), "{vlan}");
+        assert!(
+            vlan.ends_with("DHCP=ipv6\n[DHCPv6]\nWithoutRA=solicit"),
+            "{vlan}"
+        );
     }
 
     #[test]
@@ -713,7 +787,10 @@ config:
 ";
         let (files, problems) = rendered(NetworkManager, text_1);
         let a = text(&files, "cloud-init-a.nmconnection");
-        assert!(a.contains("route1=172.16.0.0/12,10.0.0.8\ndns=10.0.0.2;"), "{a}");
+        assert!(
+            a.contains("route1=172.16.0.0/12,10.0.0.8\ndns=10.0.0.2;"),
+            "{a}"
+        );
         assert!(text(&files, "cloud-init-br.nmconnection").contains("stp=false"));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("172.32.0.0/12"));

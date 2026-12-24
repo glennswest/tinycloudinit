@@ -37,8 +37,9 @@ ln -s bin "$tree/usr/sbin"
 ln -s ../run "$tree/var/run"
 for rpm in "$work"/rpms/*.rpm; do
   case ${rpm##*/} in filesystem-*) continue ;; esac # it is the lines above
-  rpm2cpio "$rpm" | (cd "$tree" && cpio -idmu --quiet --no-absolute-filenames) ||
-    { echo "boot test: cannot unpack ${rpm##*/}" >&2; exit 1; }
+  # Not a pipe: cpio can end before rpm2cpio has written the padding.
+  rpm2cpio "$rpm" >"$work/cpio"
+  (cd "$tree" && cpio -idmu --quiet --no-absolute-filenames <"$work/cpio")
 done
 chmod -R u+rwX "$tree"
 rm -rf "$tree"/usr/share/{doc,man,locale,licenses} "$tree"/usr/lib/locale "$tree/boot"/*
@@ -58,6 +59,18 @@ install -m 755 "$binary" "$tree/usr/local/sbin/tinycloudinit"
 units=$tree/etc/systemd/system
 install -D -m 644 -t "$units" ../../systemd/tinycloudinit.service ../../systemd/tinycloudinit-network.service
 install -m 755 check-systemd.sh "$tree/check"
+# The services' sandboxes want a root that can be moved, which the initramfs is
+# not.
+cat >"$tree/init" <<'INIT'
+#!/usr/bin/bash
+export PATH=/usr/bin
+mkdir /sysroot
+mount -t tmpfs -o size=2G,mode=755 root /sysroot
+cp -ax / /sysroot
+rm -rf /sysroot/sysroot
+exec switch_root /sysroot /usr/lib/systemd/systemd
+INIT
+chmod 755 "$tree/init"
 cat >"$units/boot-test.service" <<'UNIT'
 [Unit]
 Description=Checks of the boot test
@@ -127,7 +140,7 @@ card=(-netdev user,id=a -device e1000e,netdev=a,mac=52:54:00:00:00:01)
 third=(-netdev "socket,id=c,udp=127.0.0.1:$wire_port,localaddr=127.0.0.1:$qemu_port"
   -device e1000e,netdev=c,mac=52:54:00:00:00:03)
 for manager in nm networkd; do
-  arguments="rdinit=/usr/lib/systemd/systemd selinux=0 systemd.show_status=false port=$port"
+  arguments="selinux=0 systemd.show_status=false port=$port"
   : >"$work/wire.log"
   boot "$work/$manager" "$manager-cd" "$arguments ds=nocloud" "${card[@]}" "${third[@]}" \
     -drive "file=$work/cidata.iso,media=cdrom,readonly=on,format=raw"
