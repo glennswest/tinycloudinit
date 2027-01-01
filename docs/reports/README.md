@@ -11,5 +11,6 @@ One row per stormkernel epic snapshot (stormcentral#2035): this repository's cod
 | [2026-12-29](https://github.com/glennswest/stormkernel/blob/HEAD/docs/reports/stormkernel-size-report-2026-12-29.pdf) | Tuesday | 7,426 | 69 | 8.6 | 863 | no commits |
 | [2026-12-30](https://github.com/glennswest/stormkernel/blob/HEAD/docs/reports/stormkernel-size-report-2026-12-30.pdf) | Wednesday | 7,426 | 69 | 8.6 | 863 | no commits |
 | [2026-12-31](https://github.com/glennswest/stormkernel/blob/HEAD/docs/reports/stormkernel-size-report-2026-12-31.pdf) | Thursday | 7,426 | 69 | 8.6 | 863 | no commits |
+| [2027-01-01](https://github.com/glennswest/stormkernel/blob/HEAD/docs/reports/stormkernel-size-report-2027-01-01.pdf) | Friday | 7,426 | 69 | 8.6 | 863 | no commits |
 
 Copyright © 2026-2027 Glenn S West - All Rights Reserved
